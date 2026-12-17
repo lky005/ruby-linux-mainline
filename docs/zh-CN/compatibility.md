@@ -139,7 +139,7 @@ GPIO 或固件改动前，请先从设备树或 `/sys` 复核实际 ID。
 - 设备序列号默认为 `YOUR_DEVICE_SERIAL`，刷机前务必核对真实序列号。
 - 密码通过环境变量提供：`RUBY_PASS`、`RUBY_USER_PASSWORD`，可选 `RUBY_ROOT_PASSWORD`；仓库不含默认密码。
 - `tools/win/` 脚本默认使用 `C:\platform-tools\fastboot.exe`，如安装位置不同请调整。
-- `tools/rootfs/build-rootfs.sh` 默认使用 Ubuntu `resolute` suite 与 USTC 镜像源；其他环境请修改 `SUITE`/`MIRROR`。`/etc/fstab` 根条目默认写 `LABEL=ruby-rootfs`，传入 `ROOT_PARTUUID` 时改写 `PARTUUID=`；`KMOD_STAGE` 指向 `tools/kernel/build-modules.sh` 暂存的 `/lib/modules` 树。
+- `tools/rootfs/build-rootfs.sh` 默认使用 Ubuntu `resolute` suite 与 USTC 镜像源；其他环境请修改 `SUITE`/`MIRROR`。`/etc/fstab` 根条目默认写 `LABEL=ruby-rootfs`，传入 `ROOT_PARTUUID` 时改写 `PARTUUID=`；`KMOD_STAGE` 可指向 `build-modules.sh` 的 `OUT` 根目录或其 `OUT/lib/modules` 目录。
 - `tools/rootfs/verify-rootfs.sh <root>` 校验用户态/rootfs 约定（使用 PARTUUID fstab 时传入 `EXPECT_PARTUUID`）；`tools/rootfs/build-manifest.sh <root> [out]` 运行校验并生成确定性 manifest（仅相对路径与摘要），`build-rootfs.sh` 会自动调用。
 - `tools/ci/rootfs-lint.sh` 为静态门控（脚本语法、shellcheck、LF 换行、可执行位、隐私扫描）；`tools/ci/privacy-scan.sh` 只输出 `file:line` 与规则编号，不回显匹配内容。
 - `tools/kernel/build-modules.sh` 读取 `SRC`（已打补丁的 Linux 源码树）、`B`（内核构建目录）与可选 `OUT`（暂存目录，默认 `$B/kmod-stage`），生成 `OUT/lib/modules/<release>` 供安装到 rootfs。

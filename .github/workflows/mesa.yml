@@ -97,6 +97,29 @@ jobs:
           strings build/src/egl/libEGL_mesa.so.0.0.0 | grep -m1 -E 'EGL_EXT_platform_wayland|wayland' >/dev/null
           df -h /
 
+      - name: Stage Mesa wayland tree
+        run: |
+          set -euo pipefail
+          ST="$GITHUB_WORKSPACE/mesa263-wayland-stage"
+          DEST="$ST/usr/lib/aarch64-linux-gnu"
+          rm -rf "$ST"
+          mkdir -p "$DEST/dri" "$DEST/gbm"
+          B=mesa-26.3.2/build
+          cp "$B/src/gallium/targets/dri/libgallium-26.3.2.so" "$DEST/"
+          cp "$B/src/egl/libEGL_mesa.so.0.0.0" "$DEST/"
+          ln -sf libEGL_mesa.so.0.0.0 "$DEST/libEGL_mesa.so.0"
+          cp "$B/src/gbm/libgbm.so.1.0.0" "$DEST/"
+          ln -sf libgbm.so.1.0.0 "$DEST/libgbm.so.1"
+          cp "$B/src/gbm/backends/dri/dri_gbm.so" "$DEST/gbm/"
+          cp "$B/src/gallium/targets/dril/libdril_dri.so" "$DEST/dri/"
+          for n in panfrost mediatek kms_swrast swrast; do
+            ln -sf libdril_dri.so "$DEST/dri/${n}_dri.so"
+          done
+          find "$ST" -name '*.so*' -type f -exec strip --strip-unneeded {} \; 2>/dev/null || true
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+            -C "$ST" -cf - . | gzip -n > "$GITHUB_WORKSPACE/mesa263-wayland-stage.tar.gz"
+          ls -lh "$GITHUB_WORKSPACE/mesa263-wayland-stage.tar.gz"
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -105,3 +128,4 @@ jobs:
             mesa-26.3.2/build/src/gallium/targets/dri/libgallium-26.3.2.so
             mesa-26.3.2/build/src/gallium/targets/dril/libdril_dri.so
             mesa-26.3.2/build/src/egl/libEGL_mesa.so.0.0.0
+            mesa263-wayland-stage.tar.gz

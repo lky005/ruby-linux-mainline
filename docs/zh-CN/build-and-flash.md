@@ -93,6 +93,13 @@ bash tools/ci/rootfs-lint.sh   # 静态门控，不构建 rootfs
 
 `rootfs-lint.sh` 包含脚本语法、shellcheck、LF 换行、可执行位与 `privacy-scan.sh`（仅输出 `file:line` 与规则编号，不回显匹配内容）；GitHub Actions 的 `rootfs` workflow 在 `tools/rootfs/**`、`tools/ci/**` 变更时运行同一门控。
 
+云端构建：`rootfs` workflow 的 `build` job 仅在手动触发（`workflow_dispatch`）时运行，使用 `ubuntu-26.04-arm`，以 `SKIP_IMAGE=1` 构建 rootfs 目录并上传 artifact `ruby-rootfs-26.04-plasma-mobile`（`rootfs.tar.zst` + `rootfs-manifest.txt`）。它默认取最近一次成功的 `mesa` / `kernel` workflow artifact 作为 `MESA_TAR` 与 `KMOD_STAGE`（可用 `mesa_run_id` / `kernel_run_id` 指定 run）；固件目录使用空 stub，`PS_FIX_DEB` 缺省（manifest 标 `ps_fix_deb=absent`）。手动触发示例：
+
+```sh
+gh workflow run rootfs.yml
+# 或指定输入产物：gh workflow run rootfs.yml -f mesa_run_id=<id> -f kernel_run_id=<id>
+```
+
 ## 3. 打包 boot 镜像
 
 本设备 LK 要求与原厂等长的 gzip kernel 槽、非空 ramdisk 槽、arm64 Image 头 shim 以及独立 DTB 容器。请使用提供的打包器，不要手写镜像：

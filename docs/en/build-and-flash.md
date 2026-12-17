@@ -96,6 +96,13 @@ bash tools/ci/rootfs-lint.sh   # static gate, no rootfs build
 
 `rootfs-lint.sh` covers shell syntax, shellcheck, LF line endings, executable bits and `privacy-scan.sh` (which prints only `file:line` and a rule id, never the matched text). The GitHub Actions `rootfs` workflow runs the same gate when `tools/rootfs/**` or `tools/ci/**` changes.
 
+Cloud build: the `build` job in the `rootfs` workflow runs only on manual `workflow_dispatch`, uses `ubuntu-26.04-arm`, builds the rootfs tree with `SKIP_IMAGE=1` and uploads the `ruby-rootfs-26.04-plasma-mobile` artifact (`rootfs.tar.zst` + `rootfs-manifest.txt`). It uses the latest successful `mesa` / `kernel` workflow artifacts as `MESA_TAR` and `KMOD_STAGE` by default (or pass `mesa_run_id` / `kernel_run_id`); the firmware directory is an empty stub and `PS_FIX_DEB` is absent (manifest records `ps_fix_deb=absent`). Example:
+
+```sh
+gh workflow run rootfs.yml
+# or pin input artifacts: gh workflow run rootfs.yml -f mesa_run_id=<id> -f kernel_run_id=<id>
+```
+
 ## 3. Pack the boot image
 
 The LK bootloader requires a stock-sized gzip kernel slot, a non-empty ramdisk slot, an arm64 Image header shim and a standalone DTB wrapper. Use the provided packer rather than hand-building the image:

@@ -9,7 +9,7 @@
 #   IMG_SIZE=12G    ext4 image logical size
 #   OUTDIR=/path/to/images
 #   NVRAM_DIR=...   directory containing WIFI and WIFI_CUSTOM NVRAM files
-#   KMOD_STAGE=...  staged /lib/modules tree from tools/kernel/build-modules.sh
+#   KMOD_STAGE=...  staged kernel module tree (OUT or OUT/lib/modules from build-modules.sh)
 #   ROOT_PARTUUID=... write PARTUUID= into /etc/fstab (default: LABEL=ruby-rootfs)
 set -euo pipefail
 
@@ -225,7 +225,11 @@ log "basic system configuration"
 if [ -n "$KMOD_STAGE" ] && [ -d "$KMOD_STAGE" ]; then
   log "install kernel module metadata from $KMOD_STAGE"
   mkdir -p "$ROOT/lib/modules"
-  cp -a "$KMOD_STAGE"/. "$ROOT/lib/modules"/
+  if [ -d "$KMOD_STAGE/lib/modules" ]; then
+    cp -a "$KMOD_STAGE/lib/modules"/. "$ROOT/lib/modules"/
+  else
+    cp -a "$KMOD_STAGE"/. "$ROOT/lib/modules"/
+  fi
   chown -R 0:0 "$ROOT/lib/modules"
 fi
 echo ruby > "$ROOT/etc/hostname"

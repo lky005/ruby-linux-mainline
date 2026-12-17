@@ -2,11 +2,24 @@ name: rootfs
 
 on:
   workflow_dispatch:
+    inputs:
+      mesa_run_id:
+        description: 'Mesa workflow run ID (empty = latest successful)'
+        required: false
+        default: ''
+      kernel_run_id:
+        description: 'Kernel workflow run ID (empty = latest successful)'
+        required: false
+        default: ''
   push:
     paths:
       - 'tools/rootfs/**'
       - 'tools/ci/**'
       - '.github/workflows/rootfs.yml'
+
+permissions:
+  contents: read
+  actions: read
 
 jobs:
   lint:
@@ -22,3 +35,101 @@ jobs:
 
       - name: Rootfs lint and privacy scan
         run: bash tools/ci/rootfs-lint.sh
+
+  build:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mmdebstrap debootstrap build-essential ubuntu-keyring \
+            kmod zstd e2fsprogs gzip xz-utils openssl ca-certificates curl git
+          mmdebstrap --version
+
+      - name: Fetch Mesa staging artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MESA_RUN_ID: ${{ inputs.mesa_run_id }}
+        run: |
+          set -euo pipefail
+          rid="${MESA_RUN_ID:-}"
+          if [ -z "$rid" ]; then
+            rid=$(gh run list --workflow=mesa.yml --status success --limit 1 \
+              --json databaseId --jq '.[0].databaseId')
+          fi
+          test -n "$rid"
+          echo "mesa_run_id=$rid"
+          mkdir -p "$RUNNER_TEMP/mesa-artifact"
+          gh run download "$rid" --name mesa-26.3.2-panfrost-arm64 \
+            --dir "$RUNNER_TEMP/mesa-artifact"
+          test -f "$RUNNER_TEMP/mesa-artifact/mesa263-wayland-stage.tar.gz"
+          ls -lh "$RUNNER_TEMP/mesa-artifact/mesa263-wayland-stage.tar.gz"
+
+      - name: Fetch kernel modules artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KERNEL_RUN_ID: ${{ inputs.kernel_run_id }}
+        run: |
+          set -euo pipefail
+          rid="${KERNEL_RUN_ID:-}"
+          if [ -z "$rid" ]; then
+            rid=$(gh run list --workflow=kernel.yml --status success --limit 1 \
+              --json databaseId --jq '.[0].databaseId')
+          fi
+          test -n "$rid"
+          echo "kernel_run_id=$rid"
+          mkdir -p "$RUNNER_TEMP/kernel-artifact" "$RUNNER_TEMP/kmod"
+          gh run download "$rid" --name ruby-kernel-v7.3.7 \
+            --dir "$RUNNER_TEMP/kernel-artifact"
+          modtar=$(find "$RUNNER_TEMP/kernel-artifact" -name 'ruby-modules-*.tar.gz' | head -1)
+          test -n "$modtar"
+          tar -xzf "$modtar" -C "$RUNNER_TEMP/kmod"
+          test -d "$RUNNER_TEMP/kmod/lib/modules"
+          ls "$RUNNER_TEMP/kmod/lib/modules"
+
+      - name: Build rootfs tree
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fw-stub" "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
+          pw=$(openssl rand -hex 16)
+          sudo env \
+            RUBY_USER_PASSWORD="$pw" RUBY_ROOT_PASSWORD="$pw" \
+            BUILD="$RUNNER_TEMP/build" OUTDIR="$RUNNER_TEMP/out" \
+            FIRMWARE_DIR="$RUNNER_TEMP/fw-stub" NVRAM_DIR="" \
+            MESA_TAR="$RUNNER_TEMP/mesa-artifact/mesa263-wayland-stage.tar.gz" \
+            KMOD_STAGE="$RUNNER_TEMP/kmod/lib/modules" \
+            SHIM_CC=gcc SKIP_IMAGE=1 \
+            bash tools/rootfs/build-rootfs.sh
+
+      - name: Package rootfs artifact
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sudo tar --numeric-owner --xattrs --acls \
+            -C "$RUNNER_TEMP/build/root" -cpf - . | \
+            zstd -T0 -3 -f -o out/rootfs.tar.zst
+          sudo cat "$RUNNER_TEMP/build/rootfs-manifest.txt" > out/rootfs-manifest.txt
+          grep -E '^(verify_rc|identity_clean|modules_builtin)=|SUMMARY ' \
+            out/rootfs-manifest.txt || true
+          ls -lh out
+
+      - name: Upload rootfs artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruby-rootfs-26.04-plasma-mobile
+          path: |
+            out/rootfs.tar.zst
+            out/rootfs-manifest.txt
+          if-no-files-found: error
