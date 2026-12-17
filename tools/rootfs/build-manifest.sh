@@ -16,6 +16,11 @@ EXPECT_PARTUUID="${EXPECT_PARTUUID:-}"
 VERIFY_LOG_OUT="${VERIFY_LOG_OUT:-}"
 VERIFY_LOG=$(mktemp)
 trap 'rm -f "$VERIFY_LOG"' EXIT
+sanitize() {
+	while IFS= read -r line; do
+		printf '%s\n' "${line//$ROOT/<ROOT>}"
+	done
+}
 
 verify_rc=0
 EXPECT_PARTUUID="$EXPECT_PARTUUID" bash "$HERE/verify-rootfs.sh" "$ROOT" >"$VERIFY_LOG" 2>&1 || verify_rc=$?
@@ -29,11 +34,6 @@ sha_file() { sha256sum "$1" 2>/dev/null | awk '{print $1}'; }
 tree_sha() {
 	( cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | \
 		xargs -0 -r sha256sum | sha256sum | awk '{print $1}' )
-}
-sanitize() {
-	while IFS= read -r line; do
-		printf '%s\n' "${line//$ROOT/<ROOT>}"
-	done
 }
 
 emit() {
