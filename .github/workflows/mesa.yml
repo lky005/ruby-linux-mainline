@@ -28,7 +28,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config bison flex \
             python3 python3-pip python3-mako python3-pyelftools python3-yaml \
-            libwayland-dev wayland-protocols libdrm-dev libglvnd-dev \
+            libwayland-dev libwayland-egl-backend-dev wayland-protocols \
+            libdrm-dev libglvnd-dev libgl-dev libglx-dev libopengl-dev \
             libegl-dev libgles-dev libgbm-dev libexpat1-dev zlib1g-dev libffi-dev \
             llvm-dev libclang-22-dev libclang-cpp22-dev \
             libllvmspirvlib-22-dev spirv-tools-dev
