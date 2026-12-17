@@ -60,6 +60,17 @@ jobs:
           sha256sum "$GITHUB_WORKSPACE/build/arch/arm64/boot/Image" \
                     "$GITHUB_WORKSPACE/build/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dtb"
 
+      - name: Build loadable modules and stage /lib/modules
+        run: |
+          SRC="$GITHUB_WORKSPACE/linux" B="$GITHUB_WORKSPACE/build" \
+            OUT="$GITHUB_WORKSPACE/modules" CROSS_COMPILE=aarch64-linux-gnu- \
+            bash "$GITHUB_WORKSPACE/tools/kernel/build-modules.sh"
+          rel=$(make -s -C "$GITHUB_WORKSPACE/linux" O="$GITHUB_WORKSPACE/build" \
+            ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease)
+          tar -C "$GITHUB_WORKSPACE/modules" -czf \
+            "$GITHUB_WORKSPACE/ruby-modules-${rel}.tar.gz" "lib/modules/$rel"
+          ls -l "$GITHUB_WORKSPACE/ruby-modules-${rel}.tar.gz"
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -67,3 +78,4 @@ jobs:
           path: |
             build/arch/arm64/boot/Image
             build/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dtb
+            ruby-modules-*.tar.gz
