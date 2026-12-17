@@ -74,10 +74,10 @@ jobs:
 
       - name: Patch wayland-protocols XML for wayland-scanner 1.24
         run: |
-          # wayland-scanner 1.24 --strict rejects the deprecated-since attribute
-          # used by wayland-protocols 1.49 enum-header generation.
+          # wayland-scanner 1.24 --strict rejects the deprecated-since and frozen
+          # attributes used by wayland-protocols 1.49 enum-header generation.
           find mesa-26.3.2/subprojects/wayland-protocols-1.49 -name '*.xml' \
-            -exec sed -i 's/ deprecated-since="[0-9]*"//g' {} +
+            -exec sed -i -E 's/ (deprecated-since|frozen)="[^"]*"//g' {} +
 
       - name: Build Mesa
         run: |
