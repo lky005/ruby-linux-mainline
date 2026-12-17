@@ -9,6 +9,8 @@
 #   IMG_SIZE=12G    ext4 image logical size
 #   OUTDIR=/path/to/images
 #   NVRAM_DIR=...   directory containing WIFI and WIFI_CUSTOM NVRAM files
+#   KMOD_STAGE=...  staged /lib/modules tree from tools/kernel/build-modules.sh
+#   ROOT_PARTUUID=... write PARTUUID= into /etc/fstab (default: LABEL=ruby-rootfs)
 set -euo pipefail
 
 SUITE="${SUITE:-resolute}"
@@ -27,6 +29,8 @@ FIRMWARE_DIR="${FIRMWARE_DIR:-/path/to/ruby-fw}"
 # 旧 /path/to/mesa263-stage.tar.gz 无 Wayland 平台，Qt 客户端会回退软件渲染。
 MESA_TAR="${MESA_TAR:-/path/to/mesa263-wayland-stage.tar.gz}"
 NVRAM_DIR="${NVRAM_DIR:-}"
+KMOD_STAGE="${KMOD_STAGE:-}"
+ROOT_PARTUUID="${ROOT_PARTUUID:-}"
 
 export DEBIAN_FRONTEND=noninteractive
 unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY || true
@@ -131,6 +135,15 @@ fi
 
 log "apply ruby overlay"
 cp -a "$OVERLAY_DIR"/. "$ROOT"/
+# /mnt/c drvfs reports every entry as 0777 owned by the WSL user; cp -a then
+# overwrites /etc, /usr and / with those modes. Normalize everything that came
+# from the overlay back to root:root before the chmod +x list below.
+( cd "$OVERLAY_DIR" && find . -mindepth 1 -printf '%y %P\n' ) | while read -r t rel; do
+  chown 0:0 "$ROOT/$rel"
+  if [ "$t" = d ]; then chmod 755 "$ROOT/$rel"; else chmod 644 "$ROOT/$rel"; fi
+done
+chown 0:0 "$ROOT"
+chmod 755 "$ROOT"
 chmod 755 "$ROOT/usr/local/sbin/ruby-usb-gadget.sh" \
           "$ROOT/usr/local/sbin/ruby-firstboot.sh" \
           "$ROOT/usr/local/sbin/ruby-nvram-import.sh" \
@@ -141,8 +154,10 @@ chmod 755 "$ROOT/usr/local/sbin/ruby-usb-gadget.sh" \
 
 log "install Mesa 26.3.2 staging"
 [ -f "$MESA_TAR" ] || die "missing Mesa staging tar: $MESA_TAR"
+rm -rf "$ROOT/opt/mesa263/usr.bak-oldgpu" "$ROOT/opt/plasma-settings-old"
 mkdir -p "$ROOT/opt/mesa263"
 tar -xzf "$MESA_TAR" -C "$ROOT/opt/mesa263"
+chown -R 0:0 "$ROOT/opt/mesa263"
 ln -sf ../libgallium-26.3.2.so "$ROOT/opt/mesa263/usr/lib/aarch64-linux-gnu/gbm/libgallium_gbm.so"
 ln -sf ../libgallium-26.3.2.so "$ROOT/opt/mesa263/usr/lib/aarch64-linux-gnu/gbm/libgallium-26.3.2_gbm.so"
 cat > "$ROOT/opt/mesa263/mesa.json" <<'EOF'
@@ -205,7 +220,29 @@ else
 fi
 
 log "basic system configuration"
+# Optional kernel module metadata tree (contains <release>/modules.builtin etc.)
+# staged from the matching kernel build; required for modprobe of =y drivers.
+if [ -n "$KMOD_STAGE" ] && [ -d "$KMOD_STAGE" ]; then
+  log "install kernel module metadata from $KMOD_STAGE"
+  mkdir -p "$ROOT/lib/modules"
+  cp -a "$KMOD_STAGE"/. "$ROOT/lib/modules"/
+  chown -R 0:0 "$ROOT/lib/modules"
+fi
 echo ruby > "$ROOT/etc/hostname"
+cat > "$ROOT/etc/fstab" <<'EOF'
+# ruby rootfs
+EOF
+if [ -n "$ROOT_PARTUUID" ]; then
+  echo "PARTUUID=$ROOT_PARTUUID / ext4 defaults,noatime 0 1" >> "$ROOT/etc/fstab"
+else
+  echo "LABEL=ruby-rootfs / ext4 defaults,noatime 0 1" >> "$ROOT/etc/fstab"
+fi
+chmod 644 "$ROOT/etc/fstab"
+if [ -f "$ROOT/etc/bluetooth/main.conf" ]; then
+  sed -i 's/^#\?AutoEnable=.*/AutoEnable=false/' "$ROOT/etc/bluetooth/main.conf"
+  grep -q '^AutoEnable=' "$ROOT/etc/bluetooth/main.conf" || \
+    sed -i '/^\[Policy\]/a AutoEnable=false' "$ROOT/etc/bluetooth/main.conf"
+fi
 cat > "$ROOT/etc/hosts" <<'EOF'
 127.0.0.1 localhost ruby
 ::1 localhost ip6-localhost ip6-loopback
@@ -243,6 +280,11 @@ mkdir -p "$ROOT/home/ruby/.config/environment.d"
 printf 'LD_PRELOAD=/usr/local/lib/ruby/libegl-gl-es-fallback.so\n' \
   > "$ROOT/home/ruby/.config/environment.d/50-ruby-qt-egl.conf"
 chmod 644 "$ROOT/home/ruby/.config/environment.d/50-ruby-qt-egl.conf"
+HOMESRC="$HERE/plasma-mobile-homescreen-appletsrc"
+if [ -f "$HOMESRC" ]; then
+  install -m 600 -o 1000 -g 1000 "$HOMESRC" \
+    "$ROOT/home/ruby/.config/plasma-org.kde.plasma.mobileshell-appletsrc"
+fi
 chown -R 1000:1000 "$ROOT/home/ruby/.config"
 
 # bring-up ssh access
@@ -262,6 +304,8 @@ log "enable services"
 chroot "$ROOT" systemctl enable systemd-udevd-control.socket systemd-udevd-kernel.socket >/dev/null 2>&1 || true
 chroot "$ROOT" systemctl enable l7-udev-trigger.service ruby-usb-gadget.service ruby-firstboot.service ruby-nvram-import.service ruby-usb0-net.service ruby-regdom-cn.service >/dev/null 2>&1 || true
 chroot "$ROOT" systemctl enable NetworkManager.service ssh.service systemd-timesyncd.service systemd-resolved.service >/dev/null 2>&1 || true
+rm -f "$ROOT/etc/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service"
+ln -sf /dev/null "$ROOT/etc/systemd/system/systemd-networkd-wait-online.service"
 rm -f "$ROOT/etc/systemd/system/display-manager.service"
 ln -sf /dev/null "$ROOT/etc/systemd/system/sddm.service"
 mkdir -p "$ROOT/etc/systemd/system/getty.target.wants"
@@ -275,6 +319,11 @@ log "cleanup image identity and caches"
 chroot "$ROOT" apt-get clean
 rm -rf "$ROOT"/var/lib/apt/lists/* "$ROOT"/var/cache/apt/* "$ROOT"/tmp/* "$ROOT"/var/tmp/* 2>/dev/null || true
 rm -f "$ROOT"/etc/machine-id "$ROOT"/var/lib/dbus/machine-id "$ROOT"/etc/ssh/ssh_host_* 2>/dev/null || true
+rm -f "$ROOT/var/lib/ruby-firstboot.done" "$ROOT/var/lib/ruby-nvram-import.done" 2>/dev/null || true
+rm -f "$ROOT/lib/firmware/mediatek/mt6895/WIFI" "$ROOT/lib/firmware/mediatek/mt6895/WIFI_CUSTOM" \
+      "$ROOT/lib/firmware/mediatek/mt6895/BT_Addr" 2>/dev/null || true
+rm -f "$ROOT/data/nvram/APCFG/APRDEB/WIFI" "$ROOT/data/nvram/APCFG/APRDEB/WIFI_CUSTOM" \
+      "$ROOT/data/nvram/APCFG/APRDEB/BT_Addr" 2>/dev/null || true
 rm -rf "$ROOT"/var/log/ruby-* 2>/dev/null || true
 
 # mmdebstrap may leave the root dir owned by the build user; rsync -a would
@@ -287,6 +336,9 @@ cleanup_mounts
 trap - EXIT
 du -sh "$ROOT"
 echo "rootfs_ready"
+
+log "verify and write manifest"
+EXPECT_PARTUUID="$ROOT_PARTUUID" bash "$HERE/build-manifest.sh" "$ROOT" "$BUILD/rootfs-manifest.txt"
 
 if [ "${SKIP_IMAGE:-0}" = 1 ]; then
   echo "SKIP_IMAGE done"

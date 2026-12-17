@@ -81,7 +81,17 @@ bash /path/to/ruby-linux/tools/rootfs/build-rootfs.sh
 bash /path/to/ruby-linux/tools/rootfs/make-image.sh
 ```
 
-可选变量（`BASE_ONLY`、`SKIP_BOOTSTRAP`、`SKIP_IMAGE`、`MESA_TAR`、`PS_FIX_DEB` 等）见脚本头部注释。固件与 NVRAM 数据需来自设备或匹配的原厂固件包。
+可选变量（`BASE_ONLY`、`SKIP_BOOTSTRAP`、`SKIP_IMAGE`、`MESA_TAR`、`PS_FIX_DEB`、`KMOD_STAGE`、`ROOT_PARTUUID` 等）见脚本头部注释。`/etc/fstab` 的根分区条目默认写 `LABEL=ruby-rootfs`（与 `make-image.sh` 的卷标和 initramfs 的 `findfs` 一致）；需要按分区 UUID 挂载时通过 `ROOT_PARTUUID` 显式传入。`KMOD_STAGE` 指向 `tools/kernel/build-modules.sh` 暂存的 `/lib/modules` 树，用于提供内建驱动的模块元数据。固件与 NVRAM 数据需来自设备或匹配的原厂固件包。
+
+`build-rootfs.sh` 在清理后自动运行 `verify-rootfs.sh` 并写出 `$BUILD/rootfs-manifest.txt`（只含相对路径与摘要，便于本地/云端比对）；校验要求 `KMOD_STAGE` 提供 `modules.builtin`/`modules.dep`（zram/nf_tables 等内建驱动的模块元数据）。也可单独运行：
+
+```sh
+bash tools/rootfs/verify-rootfs.sh /path/to/rootfs-root
+bash tools/rootfs/build-manifest.sh /path/to/rootfs-root /path/to/rootfs-manifest.txt
+bash tools/ci/rootfs-lint.sh   # 静态门控，不构建 rootfs
+```
+
+`rootfs-lint.sh` 包含脚本语法、shellcheck、LF 换行、可执行位与 `privacy-scan.sh`（仅输出 `file:line` 与规则编号，不回显匹配内容）；GitHub Actions 的 `rootfs` workflow 在 `tools/rootfs/**`、`tools/ci/**` 变更时运行同一门控。
 
 ## 3. 打包 boot 镜像
 

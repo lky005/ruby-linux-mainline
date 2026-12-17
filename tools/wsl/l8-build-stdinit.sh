@@ -42,24 +42,33 @@ export PATH
 /bin/mkdir -p /newroot
 
 i=0
-while [ ! -b /dev/sdc78 ]; do
+ROOTDEV=
+while [ -z "$ROOTDEV" ]; do
+	ROOTDEV=$(/bin/findfs LABEL=ruby-rootfs 2>/dev/null)
+	if [ -n "$ROOTDEV" ] && [ -b "$ROOTDEV" ]; then
+		break
+	fi
+	ROOTDEV=
+	if [ -b /dev/sdc78 ]; then
+		ROOTDEV=/dev/sdc78
+		break
+	fi
 	i=$((i + 1))
 	if [ "$i" -gt 120 ]; then
-		echo "std-init: root device /dev/sdc78 not found"
+		echo "std-init: root device (LABEL=ruby-rootfs) not found"
 		exec /bin/sh
 	fi
 	/bin/sleep 1
 done
 
-/bin/mount -t ext4 -o rw,relatime /dev/sdc78 /newroot || {
-	echo "std-init: cannot mount /dev/sdc78"
+echo "std-init: root device $ROOTDEV"
+/bin/mount -t ext4 -o rw,relatime "$ROOTDEV" /newroot || {
+	echo "std-init: cannot mount $ROOTDEV"
 	exec /bin/sh
 }
 
-# Let systemd-remount-fs resolve the fstab PARTUUID entry without udev.
-/bin/mkdir -p /dev/disk/by-partuuid
-/bin/ln -sf ../../sdc78 \
-	/dev/disk/by-partuuid/6ad10dc5-84b8-4aca-bd4d-d6c880a12fa8
+# fstab uses LABEL=ruby-rootfs by default; if a build writes a PARTUUID=
+# root entry, create the matching /dev/disk/by-partuuid link here.
 
 exec /bin/switch_root /newroot /sbin/init
 INIT

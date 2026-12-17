@@ -15,6 +15,7 @@ console-setup
 keyboard-configuration
 network-manager
 wpasupplicant
+bluez
 wireless-regdb
 iw
 rfkill
@@ -51,6 +52,7 @@ xwayland
 # --- plasma mobile / desktop ---
 plasma-mobile
 plasma-mobile-tweaks
+bluedevil
 plasma-keyboard
 plasma-desktop
 plasma-workspace

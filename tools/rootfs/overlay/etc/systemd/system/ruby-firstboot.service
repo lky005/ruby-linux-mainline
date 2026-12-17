@@ -2,7 +2,7 @@
 Description=ruby first boot setup (grow rootfs, machine-id, ssh keys, nvram)
 DefaultDependencies=no
 After=local-fs.target
-Before=display-manager.service
+Before=display-manager.service ssh.service ssh.socket
 ConditionPathExists=!/var/lib/ruby-firstboot.done
 
 [Service]

@@ -153,14 +153,17 @@ subsystem was exercised; it does not mean these issues are fixed.
 - Device serial defaults to `YOUR_DEVICE_SERIAL`; verify the real serial before flashing.
 - Passwords are supplied through `RUBY_PASS`, `RUBY_USER_PASSWORD` and optionally `RUBY_ROOT_PASSWORD`; no default password is shipped.
 - `tools/win/` scripts default to `C:\platform-tools\fastboot.exe`; adjust if fastboot is installed elsewhere.
-- `tools/rootfs/build-rootfs.sh` defaults to the Ubuntu `resolute` suite and the USTC mirror; change `SUITE`/`MIRROR` for another environment.
+- `tools/rootfs/build-rootfs.sh` defaults to the Ubuntu `resolute` suite and the USTC mirror; change `SUITE`/`MIRROR` for another environment. The `/etc/fstab` root entry defaults to `LABEL=ruby-rootfs`; pass `ROOT_PARTUUID` to write a `PARTUUID=` entry instead. `KMOD_STAGE` points to the staged `/lib/modules` tree from `tools/kernel/build-modules.sh`.
+- `tools/rootfs/verify-rootfs.sh <root>` checks the userspace/rootfs invariants (pass `EXPECT_PARTUUID` when using a PARTUUID fstab entry); `tools/rootfs/build-manifest.sh <root> [out]` runs the verifier and writes a deterministic manifest (relative paths and hashes only); `build-rootfs.sh` invokes it automatically.
+- `tools/ci/rootfs-lint.sh` is the static gate (shell syntax, shellcheck, LF line endings, executable bits, privacy scan); `tools/ci/privacy-scan.sh` prints only `file:line` and a rule id, never the matched text.
 - `tools/kernel/build-modules.sh` reads `SRC` (patched Linux source tree), `B` (kernel build directory) and optional `OUT` (staging directory, default `$B/kmod-stage`); it stages `OUT/lib/modules/<release>` for installation into the rootfs.
 - Firmware, NVRAM, Mesa staging tarball and patched `plasma-settings` deb are external inputs and are not included in this repository.
 
 ## Firmware, NVRAM and license boundary
 
 - This repository does not contain binary Wi-Fi/Bluetooth firmware, MCUPM firmware, NVRAM calibration files or other proprietary blobs. Only source code, patches, scripts and text documentation are tracked.
-- Firmware names and paths in scripts/docs (for example `/lib/firmware/mediatek/mt6895/`, `WIFI`, `WIFI_CUSTOM`, `conninfra.cfg`) are references only. `tools/rootfs/build-rootfs.sh` copies firmware/NVRAM from the external `FIRMWARE_DIR`/`NVRAM_DIR` directories you provide; `ruby-nvram-import.sh` reads the device's own `nvdata` partition.
+- Firmware names and paths in scripts/docs (for example `/lib/firmware/mediatek/mt6895/`, `WIFI`, `WIFI_CUSTOM`, `BT_Addr`, `conninfra.cfg`) are references only. `tools/rootfs/build-rootfs.sh` copies firmware/NVRAM from the external `FIRMWARE_DIR`/`NVRAM_DIR` directories you provide; `ruby-nvram-import.sh` reads the device's own `nvdata` partition. `BT_Addr` is only an optional path for an out-of-tree Bluetooth driver; the public kernel does not include the vendor wireless stack by default.
+- `overlay/etc/modules-load.d/fuse.conf` loads the `fuse` module at boot; it takes effect only when the kernel module tree is installed (`KMOD_STAGE`) or `CONFIG_FUSE_FS=y` is built in.
 - GPL-2.0-only in this repository applies to the project's own source code and patches. Vendor firmware, NVRAM/calibration data and stock firmware images are governed by their own vendor/license terms; GPL-2.0 does not grant redistribution rights for them. Obtain them from your own device or an authorized source and do not redistribute them unless permitted.
 - The vendor connectivity G0 stack is not part of this public repository because parts of it carry restrictive or missing license notices (for example MediaTek "strictly prohibited except in accordance with a Software License Agreement" text, an Inprocomm restriction in `tkip_mic.c`, and auto-generated CODA headers without a license grant). The 10 patches that touch that stack are omitted as well; Wi-Fi/Bluetooth are verified only in a local private build.
 

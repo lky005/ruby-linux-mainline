@@ -44,6 +44,13 @@ for base in "$MNT/APCFG/APRDEB" "$MNT/nvdata/APCFG/APRDEB"; do
 		install -m 0644 "$base/WIFI_CUSTOM" /data/nvram/APCFG/APRDEB/WIFI_CUSTOM
 		copied=1
 	fi
+	# Optional BT address for an out-of-tree Bluetooth driver; the public
+	# kernel does not include the vendor wireless stack.
+	if [ -f "$base/BT_Addr" ]; then
+		install -m 0644 "$base/BT_Addr" /lib/firmware/mediatek/mt6895/BT_Addr
+		install -m 0644 "$base/BT_Addr" /data/nvram/APCFG/APRDEB/BT_Addr
+		copied=1
+	fi
 done
 
 sync

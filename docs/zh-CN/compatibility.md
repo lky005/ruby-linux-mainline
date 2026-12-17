@@ -139,14 +139,17 @@ GPIO 或固件改动前，请先从设备树或 `/sys` 复核实际 ID。
 - 设备序列号默认为 `YOUR_DEVICE_SERIAL`，刷机前务必核对真实序列号。
 - 密码通过环境变量提供：`RUBY_PASS`、`RUBY_USER_PASSWORD`，可选 `RUBY_ROOT_PASSWORD`；仓库不含默认密码。
 - `tools/win/` 脚本默认使用 `C:\platform-tools\fastboot.exe`，如安装位置不同请调整。
-- `tools/rootfs/build-rootfs.sh` 默认使用 Ubuntu `resolute` suite 与 USTC 镜像源；其他环境请修改 `SUITE`/`MIRROR`。
+- `tools/rootfs/build-rootfs.sh` 默认使用 Ubuntu `resolute` suite 与 USTC 镜像源；其他环境请修改 `SUITE`/`MIRROR`。`/etc/fstab` 根条目默认写 `LABEL=ruby-rootfs`，传入 `ROOT_PARTUUID` 时改写 `PARTUUID=`；`KMOD_STAGE` 指向 `tools/kernel/build-modules.sh` 暂存的 `/lib/modules` 树。
+- `tools/rootfs/verify-rootfs.sh <root>` 校验用户态/rootfs 约定（使用 PARTUUID fstab 时传入 `EXPECT_PARTUUID`）；`tools/rootfs/build-manifest.sh <root> [out]` 运行校验并生成确定性 manifest（仅相对路径与摘要），`build-rootfs.sh` 会自动调用。
+- `tools/ci/rootfs-lint.sh` 为静态门控（脚本语法、shellcheck、LF 换行、可执行位、隐私扫描）；`tools/ci/privacy-scan.sh` 只输出 `file:line` 与规则编号，不回显匹配内容。
 - `tools/kernel/build-modules.sh` 读取 `SRC`（已打补丁的 Linux 源码树）、`B`（内核构建目录）与可选 `OUT`（暂存目录，默认 `$B/kmod-stage`），生成 `OUT/lib/modules/<release>` 供安装到 rootfs。
 - 固件、NVRAM、Mesa staging 压缩包与 patched `plasma-settings` deb 均为外部输入，不在仓库中。
 
 ## 固件、NVRAM 与许可证边界
 
 - 本仓库不包含 Wi-Fi/蓝牙二进制固件、MCUPM 固件、NVRAM 校准文件或其他私有 blob；只跟踪源码、补丁、脚本和文本文档。
-- 脚本/文档中的固件名称与路径（例如 `/lib/firmware/mediatek/mt6895/`、`WIFI`、`WIFI_CUSTOM`、`conninfra.cfg`）只是引用。`tools/rootfs/build-rootfs.sh` 从你提供的外部 `FIRMWARE_DIR`/`NVRAM_DIR` 复制固件与 NVRAM；`ruby-nvram-import.sh` 读取设备自身的 `nvdata` 分区。
+- 脚本/文档中的固件名称与路径（例如 `/lib/firmware/mediatek/mt6895/`、`WIFI`、`WIFI_CUSTOM`、`BT_Addr`、`conninfra.cfg`）只是引用。`tools/rootfs/build-rootfs.sh` 从你提供的外部 `FIRMWARE_DIR`/`NVRAM_DIR` 复制固件与 NVRAM；`ruby-nvram-import.sh` 读取设备自身的 `nvdata` 分区。其中 `BT_Addr` 仅为树外蓝牙驱动的可选路径，公开内核默认不含原厂无线栈。
+- `overlay/etc/modules-load.d/fuse.conf` 在启动时加载 `fuse` 模块；它需要已安装的内核模块树（`KMOD_STAGE`）或内建 `CONFIG_FUSE_FS=y` 才能生效。
 - 本仓库的 `GPL-2.0-only` 只适用于项目自身源码与补丁。厂商固件、NVRAM/校准数据和原厂固件镜像受各自厂商/许可证条款约束，GPL-2.0 不会授予其再分发权。请从自己的设备或授权来源获取，未经许可不要再分发。
 - 原厂 connectivity G0 栈未纳入本公开仓库：其中部分文件带有严格限制或无授权声明（例如 MediaTek “strictly prohibited except in accordance with a Software License Agreement” 条款、`tkip_mic.c` 中的 Inprocomm 限制条款，以及无授权声明的 CODA 自动生成头文件）。依赖该栈的 10 个补丁也已剔除；Wi-Fi/蓝牙仅在本地私有构建中验证。
 

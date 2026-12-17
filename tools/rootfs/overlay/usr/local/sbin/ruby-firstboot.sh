@@ -15,7 +15,9 @@ fi
 ssh-keygen -A >/dev/null 2>&1 || true
 
 mkdir -p /lib/firmware/mediatek/mt6895 /data/nvram/APCFG/APRDEB
-for f in WIFI WIFI_CUSTOM; do
+# BT_Addr is optional: the public kernel does not include the vendor wireless
+# stack; this path only applies when using an out-of-tree Bluetooth driver.
+for f in WIFI WIFI_CUSTOM BT_Addr; do
 	if [ -f "/data/nvram/APCFG/APRDEB/$f" ]; then
 		cp -f "/data/nvram/APCFG/APRDEB/$f" "/lib/firmware/mediatek/mt6895/$f" || true
 	fi

@@ -7,7 +7,8 @@
 | 路径 | 用途 |
 |---|---|
 | `tools/kernel/` | `ruby.config` 片段、可加载模块构建/暂存脚本（`build-modules.sh`）、DTS 片段、`safety-paths.txt`、gate-A 脚本、极简 init 源码 |
-| `tools/rootfs/` | Ubuntu 26.04 + Plasma Mobile rootfs 构建、overlay、wrapper、EGL shim |
+| `tools/rootfs/` | Ubuntu 26.04 + Plasma Mobile rootfs 构建、overlay、wrapper、EGL shim、`verify-rootfs.sh` 与 `build-manifest.sh` |
+| `tools/ci/` | rootfs 静态门控（`rootfs-lint.sh`）与隐私扫描（`privacy-scan.sh`） |
 | `tools/wsl/` | 精选的主机侧构建、打包、打补丁与验证脚本 |
 | `tools/win/` | 带序列号校验的 fastboot 刷机与回退 Android PowerShell 脚本 |
 

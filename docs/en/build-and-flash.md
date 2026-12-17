@@ -84,7 +84,17 @@ bash /path/to/ruby-linux/tools/rootfs/build-rootfs.sh
 bash /path/to/ruby-linux/tools/rootfs/make-image.sh
 ```
 
-See the script headers for optional variables such as `BASE_ONLY`, `SKIP_BOOTSTRAP`, `SKIP_IMAGE`, `MESA_TAR` and `PS_FIX_DEB`. Firmware and NVRAM data must come from the device or a matching stock firmware package.
+See the script headers for optional variables such as `BASE_ONLY`, `SKIP_BOOTSTRAP`, `SKIP_IMAGE`, `MESA_TAR`, `PS_FIX_DEB`, `KMOD_STAGE` and `ROOT_PARTUUID`. The `/etc/fstab` root entry defaults to `LABEL=ruby-rootfs` (matching the volume label set by `make-image.sh` and the initramfs `findfs`); pass `ROOT_PARTUUID` to write a `PARTUUID=` entry instead. `KMOD_STAGE` points to the staged `/lib/modules` tree from `tools/kernel/build-modules.sh` and provides module metadata for built-in drivers. Firmware and NVRAM data must come from the device or a matching stock firmware package.
+
+After cleanup, `build-rootfs.sh` runs `verify-rootfs.sh` automatically and writes `$BUILD/rootfs-manifest.txt` (relative paths and hashes only, for local/CI comparison); the check expects `KMOD_STAGE` to provide `modules.builtin`/`modules.dep` (module metadata for built-in drivers such as zram/nf_tables). The checks can also be run standalone:
+
+```sh
+bash tools/rootfs/verify-rootfs.sh /path/to/rootfs-root
+bash tools/rootfs/build-manifest.sh /path/to/rootfs-root /path/to/rootfs-manifest.txt
+bash tools/ci/rootfs-lint.sh   # static gate, no rootfs build
+```
+
+`rootfs-lint.sh` covers shell syntax, shellcheck, LF line endings, executable bits and `privacy-scan.sh` (which prints only `file:line` and a rule id, never the matched text). The GitHub Actions `rootfs` workflow runs the same gate when `tools/rootfs/**` or `tools/ci/**` changes.
 
 ## 3. Pack the boot image
 
