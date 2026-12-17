@@ -120,9 +120,17 @@ jobs:
           sudo tar --numeric-owner --xattrs --acls \
             -C "$RUNNER_TEMP/build/root" -cpf - . | \
             zstd -T0 -3 -f -o out/rootfs.tar.zst
+          sudo cat "$RUNNER_TEMP/build/build.log" > out/build.log
+          sudo cat "$RUNNER_TEMP/build/verify-rootfs.log" > out/verify-rootfs.log
           sudo cat "$RUNNER_TEMP/build/rootfs-manifest.txt" > out/rootfs-manifest.txt
-          grep -E '^(verify_rc|identity_clean|modules_builtin)=|SUMMARY ' \
-            out/rootfs-manifest.txt || true
+          {
+            echo "## Rootfs build summary"
+            echo '```'
+            grep -E '^(verify_rc|identity_clean|modules_builtin)=' out/rootfs-manifest.txt || true
+            grep -E '^SUMMARY ' out/verify-rootfs.log || true
+            echo '```'
+            echo "Artifacts: ruby-rootfs-26.04-plasma-mobile (rootfs.tar.zst + rootfs-manifest.txt), ruby-rootfs-logs (build.log + verify-rootfs.log + rootfs-manifest.txt)"
+          } >> "$GITHUB_STEP_SUMMARY"
           ls -lh out
 
       - name: Upload rootfs artifacts
@@ -131,5 +139,15 @@ jobs:
           name: ruby-rootfs-26.04-plasma-mobile
           path: |
             out/rootfs.tar.zst
+            out/rootfs-manifest.txt
+          if-no-files-found: error
+
+      - name: Upload rootfs logs
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruby-rootfs-logs
+          path: |
+            out/build.log
+            out/verify-rootfs.log
             out/rootfs-manifest.txt
           if-no-files-found: error

@@ -13,11 +13,17 @@ ROOT=$(cd "$ROOT" && pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 EXPECT_PARTUUID="${EXPECT_PARTUUID:-}"
+VERIFY_LOG_OUT="${VERIFY_LOG_OUT:-}"
 VERIFY_LOG=$(mktemp)
 trap 'rm -f "$VERIFY_LOG"' EXIT
 
 verify_rc=0
 EXPECT_PARTUUID="$EXPECT_PARTUUID" bash "$HERE/verify-rootfs.sh" "$ROOT" >"$VERIFY_LOG" 2>&1 || verify_rc=$?
+if [ -n "$VERIFY_LOG_OUT" ]; then
+	mkdir -p "$(dirname "$VERIFY_LOG_OUT")"
+	sanitize <"$VERIFY_LOG" >"$VERIFY_LOG_OUT"
+	chmod 644 "$VERIFY_LOG_OUT"
+fi
 
 sha_file() { sha256sum "$1" 2>/dev/null | awk '{print $1}'; }
 tree_sha() {

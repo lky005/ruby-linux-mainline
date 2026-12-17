@@ -103,7 +103,7 @@ bash tools/ci/rootfs-lint.sh   # static gate, no rootfs build
 
 `rootfs-lint.sh` covers shell syntax, shellcheck, LF line endings, executable bits and `privacy-scan.sh` (which prints only `file:line` and a rule id, never the matched text). The GitHub Actions `rootfs` workflow runs the same gate when `tools/rootfs/**` or `tools/ci/**` changes.
 
-Cloud build: the `build` job in the `rootfs` workflow runs only on manual `workflow_dispatch`, uses `ubuntu-26.04-arm`, builds the rootfs tree with `SKIP_IMAGE=1` and uploads the `ruby-rootfs-26.04-plasma-mobile` artifact (`rootfs.tar.zst` + `rootfs-manifest.txt`). It uses the latest successful `mesa` / `kernel` workflow artifacts as `MESA_TAR` and `KMOD_STAGE` by default (or pass `mesa_run_id` / `kernel_run_id`); the firmware directory is an empty stub and `PS_FIX_DEB` is absent (manifest records `ps_fix_deb=absent`). Example:
+Cloud build: the `build` job in the `rootfs` workflow runs only on manual `workflow_dispatch`, uses `ubuntu-26.04-arm`, builds the rootfs tree with `SKIP_IMAGE=1` and uploads the `ruby-rootfs-26.04-plasma-mobile` artifact (`rootfs.tar.zst` + `rootfs-manifest.txt`). It also uploads a plain-text `ruby-rootfs-logs` artifact (`build.log`, `verify-rootfs.log`, `rootfs-manifest.txt`) and writes `verify_rc`/`identity_clean`/`modules_builtin`/`SUMMARY` to the job summary. It uses the latest successful `mesa` / `kernel` workflow artifacts as `MESA_TAR` and `KMOD_STAGE` by default (or pass `mesa_run_id` / `kernel_run_id`); the firmware directory is an empty stub and `PS_FIX_DEB` is absent (manifest records `ps_fix_deb=absent`). Example:
 
 ```sh
 gh workflow run rootfs.yml

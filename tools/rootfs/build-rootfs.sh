@@ -342,7 +342,8 @@ du -sh "$ROOT"
 echo "rootfs_ready"
 
 log "verify and write manifest"
-EXPECT_PARTUUID="$ROOT_PARTUUID" bash "$HERE/build-manifest.sh" "$ROOT" "$BUILD/rootfs-manifest.txt"
+EXPECT_PARTUUID="$ROOT_PARTUUID" VERIFY_LOG_OUT="$BUILD/verify-rootfs.log" \
+  bash "$HERE/build-manifest.sh" "$ROOT" "$BUILD/rootfs-manifest.txt"
 
 if [ "${SKIP_IMAGE:-0}" = 1 ]; then
   echo "SKIP_IMAGE done"
