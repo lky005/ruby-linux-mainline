@@ -38,7 +38,7 @@ make O=/path/to/ruby-linux-build ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
 
 公开仓 CI 使用同一流程：`.github/workflows/kernel.yml` 在 `ubuntu-26.04`（x86_64 交叉编译）构建 `Image` 与 `ruby` DTB；`.github/workflows/mesa.yml` 在 `ubuntu-26.04-arm` 上原生构建 Mesa 26.3.2 并应用 `patches/s8-mesa/0001`。原厂 connectivity G0 栈未纳入本公开仓（见 [compatibility.md](compatibility.md)），Wi-Fi/蓝牙仅在本地私有构建中验证。
 
-构建配置边界：`tools/kernel/ruby.config` 有意关闭 `CONFIG_MTK_COMBO*`、`CONFIG_MTK_BTIF`、`CONFIG_MTK_COMBO_BT`，也没有启用 `CONFIG_MTK_MBOX`、`CONFIG_MTK_TINYSYS_IPI`、`CONFIG_MTK_MCUPM`、`CONFIG_MTK_MCUPM_CPUFREQ`；严格按公开片段构建得到的是没有 MCUPM CPU DVFS 的 D 方案核心内核。参考 MCUPM 构建显式启用这些选项（`scripts/config --file "$B/.config" -e MTK_MBOX -e MTK_TINYSYS_IPI -e MTK_MCUPM -e MTK_MCUPM_CPUFREQ` 后 `olddefconfig`）。不要把公开 CI 产物等同于本地完整功能构建；详见 [compatibility.md](compatibility.md#已知问题与边界)。
+构建配置：`tools/kernel/ruby.config` 已启用 MCUPM CPU DVFS 选项（`CONFIG_MTK_MBOX`、`CONFIG_MTK_TINYSYS_IPI`、`CONFIG_MTK_MCUPM`、`CONFIG_MTK_MCUPM_CPUFREQ`），与参考构建对齐；MCUPM 固件由引导器加载，因此按公开片段构建的内核包含 CPU 调频。原厂 Wi-Fi/蓝牙栈不在本仓库中，`CONFIG_MTK_COMBO*`、`CONFIG_MTK_BTIF`、`CONFIG_MTK_COMBO_BT` 在配置片段中保持注释（默认关闭），仅在外部补齐该栈并取消注释后才会生效。详见 [compatibility.md](compatibility.md#已知问题与边界)。
 
 刷机前校验单个 DTB 与 binding：
 

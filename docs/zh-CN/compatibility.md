@@ -119,11 +119,13 @@ GPIO 或固件改动前，请先从设备树或 `/sys` 复核实际 ID。
 - **连通（仅本地私有构建）**：启动前需预置匹配的固件与 NVRAM；`conninfra.cfg` 与
   `regulatory.db` 放在 initramfs；NVRAM 可能需要最多约 120s 才对 rootfs 可见；偶发
   `ahb_apb_timeout` 日志非致命。公开仓未纳入 G0 栈及依赖它的 10 个补丁。
-- **公开构建配置**：`tools/kernel/ruby.config` 有意关闭 `MTK_COMBO*`、`MTK_BTIF`、
-  `MTK_COMBO_BT`，也没有启用 `CONFIG_MTK_MBOX`、`CONFIG_MTK_TINYSYS_IPI`、`CONFIG_MTK_MCUPM`、
-  `CONFIG_MTK_MCUPM_CPUFREQ`；严格按公开片段构建得到的是没有 MCUPM CPU DVFS 的 D 方案核心
-  内核。参考 MCUPM 构建显式启用这些选项（并使用 `CONFIG_DEFAULT_SECURITY_DAC=y`、
-  `CONFIG_PANIC_ON_OOPS=y` 便于诊断）。不要把公开 CI 产物等同于本地完整功能构建。
+- **公开构建配置**：`tools/kernel/ruby.config` 已启用 MCUPM CPU DVFS 选项
+  （`CONFIG_MTK_MBOX`、`CONFIG_MTK_TINYSYS_IPI`、`CONFIG_MTK_MCUPM`、`CONFIG_MTK_MCUPM_CPUFREQ`），
+  与参考构建对齐；MCUPM 固件由引导器加载，因此公开构建包含 CPU 调频，CPU 温控 cooling map
+  也能正常绑定。`MTK_COMBO*`、`MTK_BTIF`、`MTK_COMBO_BT` 在配置片段中保持注释（默认关闭）：
+  原厂连通栈不在公开源码树中，只有在外部补齐该栈并取消注释后这些开关才会生效。公开构建同时
+  保持默认的 AppArmor 安全模块，且未开启 `CONFIG_PANIC_ON_OOPS` 和 lockup/hung-task 检测，
+  与参考诊断构建（`CONFIG_DEFAULT_SECURITY_DAC=y`、`CONFIG_PANIC_ON_OOPS=y`）不同。
 
 ## 脚本与占位符
 

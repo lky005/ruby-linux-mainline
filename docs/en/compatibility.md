@@ -130,13 +130,16 @@ subsystem was exercised; it does not mean these issues are fixed.
   boot; `conninfra.cfg` and `regulatory.db` are in the initramfs; NVRAM can take up to about 120 s
   to become visible to the rootfs; occasional `ahb_apb_timeout` log lines are non-fatal. The public
   tree omits the G0 stack and the 10 dependent patches.
-- **Public build configuration**: `tools/kernel/ruby.config` intentionally keeps `MTK_COMBO*`,
-  `MTK_BTIF` and `MTK_COMBO_BT` off. It also does not enable `CONFIG_MTK_MBOX`,
-  `CONFIG_MTK_TINYSYS_IPI`, `CONFIG_MTK_MCUPM` or `CONFIG_MTK_MCUPM_CPUFREQ`; a kernel built
-  strictly from the public fragment is the D-plan core build without MCUPM CPU DVFS. The reference
-  MCUPM build enables these options explicitly (and uses `CONFIG_DEFAULT_SECURITY_DAC=y` and
-  `CONFIG_PANIC_ON_OOPS=y` for diagnostics). Do not assume the public CI artifact equals the
-  fully-featured local build.
+- **Public build configuration**: `tools/kernel/ruby.config` enables the MCUPM CPU DVFS
+  options (`CONFIG_MTK_MBOX`, `CONFIG_MTK_TINYSYS_IPI`, `CONFIG_MTK_MCUPM`,
+  `CONFIG_MTK_MCUPM_CPUFREQ`), aligned with the reference build; the MCUPM firmware is loaded
+  by the bootloader, so public builds include CPU frequency scaling and the CPU thermal cooling
+  maps work. `MTK_COMBO*`, `MTK_BTIF` and `MTK_COMBO_BT` stay commented out in the fragment
+  (default off): the vendor connectivity stack is not part of the public tree, and those
+  switches only take effect if you add the stack externally and uncomment them. The public
+  build also keeps the default AppArmor LSM and leaves `CONFIG_PANIC_ON_OOPS` and the lockup /
+  hung-task detectors off, unlike the diagnostic reference build (`CONFIG_DEFAULT_SECURITY_DAC=y`,
+  `CONFIG_PANIC_ON_OOPS=y`).
 
 ## Scripts and placeholders
 

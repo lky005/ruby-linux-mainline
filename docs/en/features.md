@@ -18,7 +18,7 @@ Status reflects on-device verification with the Linux 7.3.7 baseline. "Verified"
 | Charger | Verified | MT6360 charger telemetry (read-only) |
 | Battery gauge | Verified | TI BQ28Z610 voltage, current, state of charge and temperature |
 | Thermal | Verified | LVTS zones, 117°C hardware protection, CPU/GPU passive trips at 75°C with 10°C hysteresis and critical trip at 113.5°C |
-| CPU DVFS | Verified (reference build) | MCUPM-managed little cluster 500–2000 MHz and big cluster 650–2600 MHz with schedutil; capacity-dmips set; public config needs the MCUPM/MBOX options enabled explicitly (see limitations) |
+| CPU DVFS | Verified | MCUPM-managed little cluster 500–2000 MHz and big cluster 650–2600 MHz with schedutil; capacity-dmips set; MCUPM/MBOX options enabled in the public config |
 | Userland | Verified | Ubuntu 26.04 + Plasma Mobile 6.6.5; Mesa Panfrost; KWin and Plasma render on GPU |
 
 ## Known limitations
@@ -40,8 +40,9 @@ recovery steps.
   during video start can garble.
 - **Other intermittent events**: occasional GPU `gpu sched timeout` and UFS `saved_uic_err 0x2`
   logs are tracked but not fully fixed.
-- **Public build configuration**: the public `ruby.config` does not enable the MCUPM/MBOX config
-  options; the reference MCUPM CPU DVFS build enables them explicitly.
+- **Public build configuration**: the public `ruby.config` enables the MCUPM/MBOX CPU DVFS
+  options; the vendor Wi-Fi/Bluetooth stack is not included, and its config switches stay
+  commented out (default off) - enable them only if you add that stack externally.
 - Audio, modem and camera are not implemented.
 - Patches are local development series and have not been submitted upstream.
 - Verification was performed on a single reference device; other hardware revisions may differ.
