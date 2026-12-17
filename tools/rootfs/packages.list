@@ -110,6 +110,8 @@ neochat
 filelight
 partitionmanager
 # --- GPU / diagnostics ---
+# Mesa staging (-Dllvm=enabled) runtime dependency
+libllvm22
 mesa-utils
 vulkan-tools
 glmark2-es2-wayland

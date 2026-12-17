@@ -8,7 +8,7 @@ deflate length and the second zopfli round lands inside the FEXTRA window.
 """
 import argparse, hashlib, struct, subprocess, tempfile, zlib, os, sys, time
 
-PB = "/path/to/ruby-linux/tools/wsl/pack-boot.py"
+PB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pack-boot.py")
 ns = {"__name__": "pack_boot_lib"}
 exec(compile(open(PB).read(), PB, "exec"), ns)
 build_shim = ns["build_shim"]

@@ -42,8 +42,15 @@ SRC="$PWD" B=/path/to/ruby-linux-build OUT=/path/to/modules \
 
 The staged module tree (`/path/to/modules/lib/modules/<release>`) must be installed under
 `/lib/modules/` in the target rootfs so `modprobe` can load FUSE, bridge/VLAN,
-binfmt_misc, conntrack/NAT and the iptables filter modules; `tools/rootfs/build-rootfs.sh`
-accepts `KMOD_STAGE=/path/to/modules` for this. Built-in ZRAM, PSI, userfaultfd, nftables
+binfmt_misc, conntrack/NAT and the iptables filter modules. The `ruby-modules-<release>.tar.gz`
+archive root is `lib/modules/<release>/`, so extract it at `/` (not `/lib/modules/`):
+
+```sh
+sudo tar -xzf ruby-modules-<release>.tar.gz -C /
+```
+
+`tools/rootfs/build-rootfs.sh` accepts `KMOD_STAGE=/path/to/modules` (or
+`/path/to/modules/lib/modules`) for this. Built-in ZRAM, PSI, userfaultfd, nftables
 core, VETH and socket diagnostics work without the module tree.
 
 Public CI runs the same flow: `.github/workflows/kernel.yml` cross-compiles `Image`, the

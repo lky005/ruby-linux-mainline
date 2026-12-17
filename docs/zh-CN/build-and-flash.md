@@ -42,8 +42,15 @@ SRC="$PWD" B=/path/to/ruby-linux-build OUT=/path/to/modules \
 
 暂存出的模块树（`/path/to/modules/lib/modules/<release>`）需安装到目标 rootfs 的
 `/lib/modules/` 下，`modprobe` 才能加载 FUSE、bridge/VLAN、binfmt_misc、
-conntrack/NAT 与 iptables filter 模块；`tools/rootfs/build-rootfs.sh` 可用
-`KMOD_STAGE=/path/to/modules` 接收该目录。内建的 ZRAM、PSI、userfaultfd、nftables 核心、
+conntrack/NAT 与 iptables filter 模块。`ruby-modules-<release>.tar.gz` 压缩包顶层是
+`lib/modules/<release>/`，应解压到 `/`（不是 `/lib/modules/`）：
+
+```sh
+sudo tar -xzf ruby-modules-<release>.tar.gz -C /
+```
+
+`tools/rootfs/build-rootfs.sh` 可用 `KMOD_STAGE=/path/to/modules`（或
+`/path/to/modules/lib/modules`）接收该目录。内建的 ZRAM、PSI、userfaultfd、nftables 核心、
 VETH 与 socket 诊断不依赖模块树。
 
 公开仓 CI 使用同一流程：`.github/workflows/kernel.yml` 在 `ubuntu-26.04`（x86_64 交叉编译）
