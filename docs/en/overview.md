@@ -28,13 +28,14 @@ The `pack-boot.py` shim paints the LK framebuffer blue then green as boot-stage 
 
 - `patches/` contains topic-based patch series against Linux 7.3.7.
 - `tools/kernel/ruby.config` is the configuration fragment merged on top of the arm64 defconfig.
+- `tools/kernel/build-modules.sh` builds the loadable modules required by `ruby.config` and stages `/lib/modules/<release>` (modules.builtin, modules.order and depmod output).
 - `tools/kernel/safety-paths.txt` lists power, regulator, thermal and similar paths that require explicit review.
 - `tools/rootfs/` builds the Ubuntu 26.04 + Plasma Mobile rootfs and provides the overlay, wrappers and EGL shim.
 - `tools/wsl/` contains curated build, pack, patch-apply and verification scripts.
 
 ## Subsystems
 
-The bring-up covers UFS and PMIC integration, DSI/DSC display with GCE and display IOMMU, Panfrost GPU with clock and voltage scaling, touch and keys, Wi-Fi/Bluetooth, charger and battery gauge, LVTS thermal management, and MCUPM-managed CPU DVFS. See [features.md](features.md) for the verified matrix.
+The bring-up covers UFS and PMIC integration, DSI/DSC display with GCE and display IOMMU, Panfrost GPU with clock and voltage scaling, touch and keys, Wi-Fi/Bluetooth, charger and battery gauge, LVTS thermal management, and MCUPM-managed CPU DVFS. The kernel config also enables modern desktop features (ZRAM/zstd, PSI, userfaultfd, binfmt_misc, FUSE/bridge/VLAN, nftables/iptables/conntrack, socket diagnostics). See [features.md](features.md) for the verified matrix.
 
 ## Scope and boundaries
 

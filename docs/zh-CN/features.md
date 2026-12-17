@@ -19,6 +19,7 @@
 | 电量计 | 已验证 | TI BQ28Z610 电压、电流、电量与温度 |
 | 温控 | 已验证 | LVTS 热区、117°C 硬件保护、CPU/GPU 75°C passive trip（10°C 迟滞）与 113.5°C critical trip |
 | CPU 调频 | 已验证 | MCUPM 托管小核 500–2000MHz、大核 650–2600MHz、schedutil；已设置 capacity-dmips；公开配置已启用 MCUPM/MBOX 选项 |
+| 现代桌面内核 | 已验证 | ZRAM（zstd）swap、PSI、userfaultfd、binfmt_misc、FUSE、bridge/VLAN、nftables/iptables/conntrack、socket 诊断；可加载模块安装到 `/lib/modules/<release>` |
 | 用户态 | 已验证 | Ubuntu 26.04 + Plasma Mobile 6.6.5；Mesa Panfrost；KWin 与 Plasma 使用 GPU 渲染 |
 
 ## 已知限制
@@ -36,8 +37,12 @@
 - **显示边界**：120Hz 不跨 DPMS 保持；视频流启动瞬间过早/过快写亮度 DCS 会花屏。
 - **其他偶发事件**：偶发 GPU `gpu sched timeout` 与 UFS `saved_uic_err 0x2` 日志，持续跟踪
   但尚未完全解决。
-- **公开构建配置**：公开 `ruby.config` 已启用 MCUPM/MBOX CPU DVFS 选项；原厂 Wi-Fi/蓝牙栈
-  不在公开仓中，对应配置开关保持注释（默认关闭），仅在外部补齐该栈后才需取消注释。
+- **公开构建配置**：公开 `ruby.config` 已启用 MCUPM/MBOX CPU DVFS 选项以及现代桌面功能
+  （ZRAM/zstd、PSI、userfaultfd、binfmt_misc、FUSE/bridge/VLAN、nftables/iptables/conntrack、
+  socket 诊断）。较大的辅助功能由 `tools/kernel/build-modules.sh` 编译为可加载模块，并随 CI
+  产物以 `ruby-modules-<release>.tar.gz` 提供；请安装到 `/lib/modules/$(uname -r)`，否则
+  FUSE、bridge/VLAN、iptables 与 nft ct/nat/masq 不可用。原厂 Wi-Fi/蓝牙栈不在公开仓中，对应
+  配置开关保持注释（默认关闭），仅在外部补齐该栈后才需取消注释。
 - 音频、Modem、相机尚未实现。
 - 补丁为本地开发系列，尚未提交上游。
 - 验证在单台参考设备上完成，其他硬件版本可能存在差异。

@@ -38,6 +38,7 @@ GPIO 或固件改动前，请先从设备树或 `/sys` 复核实际 ID。
 | GPU OPP / EEMGPU | 已实现，策略固定 | 启动时做一次 EEMGPU 校准；950MHz 有写死的 700mV 下限；未实现连续温度/老化监测 |
 | 温控策略 | 已实现，阈值固定 | 75°C passive trip + 10°C 迟滞、113.5°C critical trip、117°C LVTS 硬件保护 |
 | CPU 调频 | 已通过 MCUPM 实现 | 小核 500–2000MHz、大核 650–2600MHz；capacity-dmips 值写死 |
+| 现代桌面内核功能 | 已实现，采用模块拆分 | ZRAM（zstd）、PSI、userfaultfd、nftables 核心、VETH 与 socket 诊断内建；由于 LK 内核槽长度固定，FUSE、bridge/VLAN、binfmt_misc、conntrack/NAT 与 legacy iptables filter 表以可加载模块提供，需安装到 `/lib/modules/<release>` |
 | 显示管线 | 已实现，面板相关 | DSI/DSC 时序、60/120Hz 模式、GCE 流启动顺序与 DISP 电源域均为板级专用 |
 | rootfs 用户/网络/locale | 写死默认值 | 用户 `ruby`（UID 1000）、`zh_CN.UTF-8`、tty1 自动登录、USB NCM `usb0` 静态 `192.168.7.2/24`（主机侧 `192.168.7.1/24`）、`nvdata` 导入与固件路径 `/lib/firmware/mediatek/mt6895/` |
 | rootfs SSH 访问 | 写死默认值 | OpenSSH 监听 22 端口（`PermitRootLogin yes`，密码认证）；密码在构建 rootfs 时由环境变量提供（`RUBY_USER_PASSWORD`，可选 `RUBY_ROOT_PASSWORD`）；`rubyssh.sh` 默认 `RUBY_HOST=192.168.7.2`、`RUBY_KEY=~/.ssh/ruby_key`、`RUBY_PASS`，端口先探测 2222 再回落 22 |
@@ -121,11 +122,16 @@ GPIO 或固件改动前，请先从设备树或 `/sys` 复核实际 ID。
   `ahb_apb_timeout` 日志非致命。公开仓未纳入 G0 栈及依赖它的 10 个补丁。
 - **公开构建配置**：`tools/kernel/ruby.config` 已启用 MCUPM CPU DVFS 选项
   （`CONFIG_MTK_MBOX`、`CONFIG_MTK_TINYSYS_IPI`、`CONFIG_MTK_MCUPM`、`CONFIG_MTK_MCUPM_CPUFREQ`），
-  与参考构建对齐；MCUPM 固件由引导器加载，因此公开构建包含 CPU 调频，CPU 温控 cooling map
-  也能正常绑定。`MTK_COMBO*`、`MTK_BTIF`、`MTK_COMBO_BT` 在配置片段中保持注释（默认关闭）：
-  原厂连通栈不在公开源码树中，只有在外部补齐该栈并取消注释后这些开关才会生效。公开构建同时
-  保持默认的 AppArmor 安全模块，且未开启 `CONFIG_PANIC_ON_OOPS` 和 lockup/hung-task 检测，
-  与参考诊断构建（`CONFIG_DEFAULT_SECURITY_DAC=y`、`CONFIG_PANIC_ON_OOPS=y`）不同。
+  与参考构建对齐，并启用现代桌面功能（ZRAM/zstd、PSI、userfaultfd、binfmt_misc、
+  FUSE/bridge/VLAN、nftables/iptables/conntrack、socket 诊断）。MCUPM 固件由引导器加载，因此
+  公开构建包含 CPU 调频，CPU 温控 cooling map 也能正常绑定。由于 LK 内核槽长度固定，较大的
+  网络/文件系统辅助功能由 `tools/kernel/build-modules.sh` 编译为可加载模块，并随 CI 产物以
+  `ruby-modules-<release>.tar.gz` 提供；请安装到 `/lib/modules/$(uname -r)` 后使用 FUSE、
+  bridge/VLAN、binfmt_misc、iptables 或 nft ct/nat/masq。`MTK_COMBO*`、`MTK_BTIF`、
+  `MTK_COMBO_BT` 在配置片段中保持注释（默认关闭）：原厂连通栈不在公开源码树中，只有在外部
+  补齐该栈并取消注释后这些开关才会生效。公开构建同时保持默认的 AppArmor 安全模块，且未开启
+  `CONFIG_PANIC_ON_OOPS` 和 lockup/hung-task 检测，与参考诊断构建
+  （`CONFIG_DEFAULT_SECURITY_DAC=y`、`CONFIG_PANIC_ON_OOPS=y`）不同。
 
 ## 脚本与占位符
 
@@ -134,6 +140,7 @@ GPIO 或固件改动前，请先从设备树或 `/sys` 复核实际 ID。
 - 密码通过环境变量提供：`RUBY_PASS`、`RUBY_USER_PASSWORD`，可选 `RUBY_ROOT_PASSWORD`；仓库不含默认密码。
 - `tools/win/` 脚本默认使用 `C:\platform-tools\fastboot.exe`，如安装位置不同请调整。
 - `tools/rootfs/build-rootfs.sh` 默认使用 Ubuntu `resolute` suite 与 USTC 镜像源；其他环境请修改 `SUITE`/`MIRROR`。
+- `tools/kernel/build-modules.sh` 读取 `SRC`（已打补丁的 Linux 源码树）、`B`（内核构建目录）与可选 `OUT`（暂存目录，默认 `$B/kmod-stage`），生成 `OUT/lib/modules/<release>` 供安装到 rootfs。
 - 固件、NVRAM、Mesa staging 压缩包与 patched `plasma-settings` deb 均为外部输入，不在仓库中。
 
 ## 固件、NVRAM 与许可证边界

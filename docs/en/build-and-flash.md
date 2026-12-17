@@ -6,7 +6,7 @@ Read [safety.md](safety.md) first. Commands below use placeholders; replace them
 
 ## Prerequisites
 
-- Linux host or WSL2 with an arm64 cross toolchain (`aarch64-linux-gnu-gcc`), `make`, `dtc`, `python3`, `git`.
+- Linux host or WSL2 with an arm64 cross toolchain (`aarch64-linux-gnu-gcc`), `make`, `dtc`, `python3`, `git` and `kmod` (`depmod`/`modinfo`); optional `zopfli` for `pack-boot-zopfli.py`.
 - Linux 7.3.7 source tree (`v7.3.7` tag).
 - A stock boot image and partition backup for the exact device variant.
 - `fastboot` and a USB connection for flashing.
@@ -34,11 +34,36 @@ make O=/path/to/ruby-linux-build ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
     -j"$(nproc)" Image
 make O=/path/to/ruby-linux-build ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
     DTC_FLAGS="-@" -j"$(nproc)" mediatek/mt6877-xiaomi-ruby.dtb
+
+# Build the loadable modules and stage /lib/modules/<release>.
+SRC="$PWD" B=/path/to/ruby-linux-build OUT=/path/to/modules \
+    bash /path/to/ruby-linux/tools/kernel/build-modules.sh
 ```
 
-Public CI runs the same flow: `.github/workflows/kernel.yml` cross-compiles `Image` and the `ruby` DTB on `ubuntu-26.04` (x86_64), and `.github/workflows/mesa.yml` builds Mesa 26.3.2 with `patches/s8-mesa/0001` natively on `ubuntu-26.04-arm`. The vendor connectivity G0 stack is not included in this public repository (see [compatibility.md](compatibility.md)); Wi-Fi/Bluetooth are verified only in a local private build.
+The staged module tree (`/path/to/modules/lib/modules/<release>`) must be installed under
+`/lib/modules/` in the target rootfs so `modprobe` can load FUSE, bridge/VLAN,
+binfmt_misc, conntrack/NAT and the iptables filter modules; `tools/rootfs/build-rootfs.sh`
+accepts `KMOD_STAGE=/path/to/modules` for this. Built-in ZRAM, PSI, userfaultfd, nftables
+core, VETH and socket diagnostics work without the module tree.
 
-Build configuration: `tools/kernel/ruby.config` enables the MCUPM CPU DVFS options (`CONFIG_MTK_MBOX`, `CONFIG_MTK_TINYSYS_IPI`, `CONFIG_MTK_MCUPM`, `CONFIG_MTK_MCUPM_CPUFREQ`), aligned with the reference build; the MCUPM firmware is loaded by the bootloader, so a kernel built from the public fragment includes CPU frequency scaling. The vendor Wi-Fi/Bluetooth stack is not in this repository; `CONFIG_MTK_COMBO*`, `CONFIG_MTK_BTIF` and `CONFIG_MTK_COMBO_BT` stay commented out in the fragment (default off) and only take effect if you add that stack externally and uncomment them. See [compatibility.md](compatibility.md#known-issues-and-boundaries).
+Public CI runs the same flow: `.github/workflows/kernel.yml` cross-compiles `Image`, the
+`ruby` DTB and the loadable modules on `ubuntu-26.04` (x86_64), and uploads `Image`, the DTB
+and `ruby-modules-<release>.tar.gz`; `.github/workflows/mesa.yml` builds Mesa 26.3.2 with
+`patches/s8-mesa/0001` natively on `ubuntu-26.04-arm`. The vendor connectivity G0 stack is not
+included in this public repository (see [compatibility.md](compatibility.md)); Wi-Fi/Bluetooth
+are verified only in a local private build.
+
+Build configuration: `tools/kernel/ruby.config` enables the MCUPM CPU DVFS options
+(`CONFIG_MTK_MBOX`, `CONFIG_MTK_TINYSYS_IPI`, `CONFIG_MTK_MCUPM`, `CONFIG_MTK_MCUPM_CPUFREQ`),
+aligned with the reference build; the MCUPM firmware is loaded by the bootloader, so a kernel
+built from the public fragment includes CPU frequency scaling. It also enables the modern
+desktop features (ZRAM/zstd, PSI, userfaultfd, binfmt_misc, FUSE/bridge/VLAN,
+nftables/iptables/conntrack, socket diagnostics) without adding kernel patches. Because the LK
+kernel slot is fixed-size, the larger networking/filesystem helpers are built as loadable
+modules instead of built-in. The vendor Wi-Fi/Bluetooth stack is not in this repository;
+`CONFIG_MTK_COMBO*`, `CONFIG_MTK_BTIF` and `CONFIG_MTK_COMBO_BT` stay commented out in the
+fragment (default off) and only take effect if you add that stack externally and uncomment
+them. See [compatibility.md](compatibility.md#known-issues-and-boundaries).
 
 Validate a single DTB and the bindings before flashing:
 
@@ -74,7 +99,7 @@ python3 tools/wsl/pack-boot.py \
     --out /path/to/images/boot-b.img
 ```
 
-`pack-boot.py` preserves the stock DTB/AVB tail and ramdisk slot layout; `dtbo-wrap.sh` creates the LK DTBO container when required. When the kernel payload exceeds the stock-sized slot, use `pack-boot-zopfli.py` with the same arguments.
+`pack-boot.py` preserves the stock DTB/AVB tail and ramdisk slot layout; `dtbo-wrap.sh` creates the LK DTBO container when required. When the kernel payload exceeds the stock-sized slot, use `pack-boot-zopfli.py` with the same arguments; with the modern desktop features enabled the Image normally exceeds the stock slot, so `pack-boot-zopfli.py` is the usual packer.
 
 ### Boot screen markers
 

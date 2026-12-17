@@ -37,6 +37,7 @@ Verified on one reference device with Linux 7.3.7. Compatibility boundaries and 
 | Power and battery | Verified | MT6360 charger (read-only), TI BQ28Z610 gauge and temperature |
 | Thermal | Verified | LVTS zones and hardware protection, CPU/GPU passive trips and cooling maps |
 | CPU DVFS | Verified | MCUPM-managed little/big cluster DVFS with schedutil and capacity-dmips; MCUPM/MBOX options enabled in the public config |
+| Kernel features | Verified | ZRAM (zstd) swap, PSI, userfaultfd, binfmt_misc, FUSE/bridge/VLAN, nftables/iptables/conntrack and socket diagnostics; larger helpers are loadable modules installed under `/lib/modules/<release>` |
 | Userland | Verified | Ubuntu 26.04 + Plasma Mobile 6.6.5, Mesa Panfrost, KWin GPU rendering |
 | Platform suspend | Not enabled | Sleep targets masked; requires separate validation |
 | Audio, modem, camera | Not covered | Out of scope for this stage |
@@ -55,7 +56,7 @@ Short summary; detailed symptoms, failure meanings and recovery steps are in [do
 | Suspend / deep suspend | Not enabled | Sleep targets are masked; forcing deep suspend can black-screen and need a 10–15 s power press to recover. |
 | Refresh rate / brightness boundaries | Known limits | 60/120 Hz supported; DPMS off/on returns to preferred 60 Hz (120 Hz not persisted). Runtime brightness works; early/rapid DCS brightness writes during video start can garble. |
 | Other intermittent events | Known, tracked | Occasional GPU `gpu sched timeout` / `AS_ACTIVE` reset, UFS `saved_uic_err 0x2` at boot, and (private connectivity build) `ahb_apb_timeout` log noise. |
-| Public build configuration | Boundary | Public `tools/kernel/ruby.config` enables the MCUPM CPU DVFS options (`MTK_MBOX`/`MTK_TINYSYS_IPI`/`MTK_MCUPM`/`MTK_MCUPM_CPUFREQ`), aligned with the reference build; the MCUPM firmware is loaded by the bootloader. The vendor Wi-Fi/Bluetooth stack is not part of the public tree, so its config switches stay commented out in `ruby.config` (default off) and only take effect if you add that stack externally. |
+| Public build configuration | Boundary | Public `tools/kernel/ruby.config` enables the MCUPM CPU DVFS options (`MTK_MBOX`/`MTK_TINYSYS_IPI`/`MTK_MCUPM`/`MTK_MCUPM_CPUFREQ`) and the modern desktop features (ZRAM/zstd, PSI, userfaultfd, binfmt_misc, FUSE/bridge/VLAN, nftables/iptables/conntrack, socket diagnostics). Because the LK kernel slot is fixed-size, the larger networking/filesystem helpers are loadable modules; install the CI-generated modules tree (`ruby-modules-<release>.tar.gz`) under `/lib/modules/<uname -r>`. The vendor Wi-Fi/Bluetooth stack is not part of the public tree, so its config switches stay commented out in `ruby.config` (default off) and only take effect if you add that stack externally. |
 
 ## Device access
 

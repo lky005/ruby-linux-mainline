@@ -6,7 +6,7 @@
 
 | Path | Purpose |
 |---|---|
-| `tools/kernel/` | `ruby.config` fragment, DTS fragments, `safety-paths.txt`, gate-A scripts, minimal init source |
+| `tools/kernel/` | `ruby.config` fragment, loadable module build/stage script (`build-modules.sh`), DTS fragments, `safety-paths.txt`, gate-A scripts, minimal init source |
 | `tools/rootfs/` | Ubuntu 26.04 + Plasma Mobile rootfs build, overlay, wrappers, EGL shim |
 | `tools/wsl/` | Curated host-side build, pack, patch-apply and verification scripts |
 | `tools/win/` | PowerShell helpers for serial-checked flashing and reverting to Android |

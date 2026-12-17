@@ -39,6 +39,7 @@ regulator, GPIO or firmware changes.
 | GPU OPP / EEMGPU | Implemented with fixed policy | Boot-time EEMGPU calibration; 950 MHz has a hardcoded 700 mV floor; no continuous temperature/aging monitor |
 | Thermal policy | Implemented with fixed trips | 75°C passive trip with 10°C hysteresis, 113.5°C critical trip, 117°C LVTS hardware protection |
 | CPU DVFS | Implemented via MCUPM | Little cluster 500–2000 MHz, big cluster 650–2600 MHz; capacity-dmips values hardcoded |
+| Modern desktop kernel features | Implemented, module split | ZRAM (zstd), PSI, userfaultfd, nftables core, VETH and socket diagnostics built in; FUSE, bridge/VLAN, binfmt_misc, conntrack/NAT and legacy iptables filter tables are loadable modules because the LK kernel slot is fixed-size; install them under `/lib/modules/<release>` |
 | Display pipeline | Implemented with panel-specific setup | DSI/DSC timings, 60/120 Hz modes, GCE stream-start sequencing and DISP power domain are board-specific |
 | Rootfs user/network/locale | Hardcoded defaults | User `ruby` (UID 1000), `zh_CN.UTF-8`, tty1 autologin, USB NCM `usb0` static `192.168.7.2/24` (host side `192.168.7.1/24`), `nvdata` import and firmware path `/lib/firmware/mediatek/mt6895/` |
 | Rootfs SSH access | Hardcoded defaults | OpenSSH on port 22 (`PermitRootLogin yes`, password auth); passwords are supplied at rootfs build time (`RUBY_USER_PASSWORD`, optional `RUBY_ROOT_PASSWORD`); `rubyssh.sh` defaults to `RUBY_HOST=192.168.7.2`, `RUBY_KEY=~/.ssh/ruby_key`, `RUBY_PASS` and probes port 2222 then 22 |
@@ -132,14 +133,19 @@ subsystem was exercised; it does not mean these issues are fixed.
   tree omits the G0 stack and the 10 dependent patches.
 - **Public build configuration**: `tools/kernel/ruby.config` enables the MCUPM CPU DVFS
   options (`CONFIG_MTK_MBOX`, `CONFIG_MTK_TINYSYS_IPI`, `CONFIG_MTK_MCUPM`,
-  `CONFIG_MTK_MCUPM_CPUFREQ`), aligned with the reference build; the MCUPM firmware is loaded
-  by the bootloader, so public builds include CPU frequency scaling and the CPU thermal cooling
-  maps work. `MTK_COMBO*`, `MTK_BTIF` and `MTK_COMBO_BT` stay commented out in the fragment
-  (default off): the vendor connectivity stack is not part of the public tree, and those
-  switches only take effect if you add the stack externally and uncomment them. The public
-  build also keeps the default AppArmor LSM and leaves `CONFIG_PANIC_ON_OOPS` and the lockup /
-  hung-task detectors off, unlike the diagnostic reference build (`CONFIG_DEFAULT_SECURITY_DAC=y`,
-  `CONFIG_PANIC_ON_OOPS=y`).
+  `CONFIG_MTK_MCUPM_CPUFREQ`), aligned with the reference build, and the modern desktop
+  features (ZRAM/zstd, PSI, userfaultfd, binfmt_misc, FUSE/bridge/VLAN,
+  nftables/iptables/conntrack, socket diagnostics). The MCUPM firmware is loaded by the
+  bootloader, so public builds include CPU frequency scaling and the CPU thermal cooling maps
+  work. Because the LK kernel slot is fixed-size, the larger networking/filesystem helpers are
+  built as loadable modules by `tools/kernel/build-modules.sh` and shipped in the CI artifact as
+  `ruby-modules-<release>.tar.gz`; install them under `/lib/modules/$(uname -r)` to use FUSE,
+  bridge/VLAN, binfmt_misc, iptables or nft ct/nat/masq. `MTK_COMBO*`, `MTK_BTIF` and
+  `MTK_COMBO_BT` stay commented out in the fragment (default off): the vendor connectivity stack
+  is not part of the public tree, and those switches only take effect if you add the stack
+  externally and uncomment them. The public build also keeps the default AppArmor LSM and
+  leaves `CONFIG_PANIC_ON_OOPS` and the lockup / hung-task detectors off, unlike the diagnostic
+  reference build (`CONFIG_DEFAULT_SECURITY_DAC=y`, `CONFIG_PANIC_ON_OOPS=y`).
 
 ## Scripts and placeholders
 
@@ -148,6 +154,7 @@ subsystem was exercised; it does not mean these issues are fixed.
 - Passwords are supplied through `RUBY_PASS`, `RUBY_USER_PASSWORD` and optionally `RUBY_ROOT_PASSWORD`; no default password is shipped.
 - `tools/win/` scripts default to `C:\platform-tools\fastboot.exe`; adjust if fastboot is installed elsewhere.
 - `tools/rootfs/build-rootfs.sh` defaults to the Ubuntu `resolute` suite and the USTC mirror; change `SUITE`/`MIRROR` for another environment.
+- `tools/kernel/build-modules.sh` reads `SRC` (patched Linux source tree), `B` (kernel build directory) and optional `OUT` (staging directory, default `$B/kmod-stage`); it stages `OUT/lib/modules/<release>` for installation into the rootfs.
 - Firmware, NVRAM, Mesa staging tarball and patched `plasma-settings` deb are external inputs and are not included in this repository.
 
 ## Firmware, NVRAM and license boundary

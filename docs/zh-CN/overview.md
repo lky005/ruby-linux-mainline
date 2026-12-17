@@ -28,13 +28,14 @@
 
 - `patches/`：基于 Linux 7.3.7 的按主题补丁系列。
 - `tools/kernel/ruby.config`：叠加在 arm64 defconfig 上的配置片段。
+- `tools/kernel/build-modules.sh`：构建 `ruby.config` 所需可加载模块，并暂存 `/lib/modules/<release>`（modules.builtin、modules.order 与 depmod 输出）。
 - `tools/kernel/safety-paths.txt`：电源、regulator、温控等需要显式评审的路径清单。
 - `tools/rootfs/`：Ubuntu 26.04 + Plasma Mobile rootfs 构建脚本、overlay、wrapper 与 EGL shim。
 - `tools/wsl/`：精选的构建、打包、打补丁与验证脚本。
 
 ## 子系统
 
-已覆盖 UFS 与 PMIC 集成、DSI/DSC 显示与 GCE/显示 IOMMU、Panfrost GPU 与时钟/电压调节、触摸与按键、Wi-Fi/蓝牙、充电与电量计、LVTS 温控、MCUPM 托管 CPU 调频。验证矩阵见 [features.md](features.md)。
+已覆盖 UFS 与 PMIC 集成、DSI/DSC 显示与 GCE/显示 IOMMU、Panfrost GPU 与时钟/电压调节、触摸与按键、Wi-Fi/蓝牙、充电与电量计、LVTS 温控、MCUPM 托管 CPU 调频。内核配置还启用了现代桌面功能（ZRAM/zstd、PSI、userfaultfd、binfmt_misc、FUSE/bridge/VLAN、nftables/iptables/conntrack、socket 诊断）。验证矩阵见 [features.md](features.md)。
 
 ## 范围与边界
 

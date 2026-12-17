@@ -6,7 +6,7 @@
 
 ## 依赖
 
-- Linux 主机或 WSL2，带 arm64 交叉工具链（`aarch64-linux-gnu-gcc`）、`make`、`dtc`、`python3`、`git`。
+- Linux 主机或 WSL2，带 arm64 交叉工具链（`aarch64-linux-gnu-gcc`）、`make`、`dtc`、`python3`、`git` 与 `kmod`（`depmod`/`modinfo`）；使用 `pack-boot-zopfli.py` 时需要 `zopfli`。
 - Linux 7.3.7 源码树（`v7.3.7` tag）。
 - 对应硬件版本的原厂 boot 镜像与分区备份。
 - `fastboot` 与可用的 USB 连接。
@@ -34,11 +34,33 @@ make O=/path/to/ruby-linux-build ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
     -j"$(nproc)" Image
 make O=/path/to/ruby-linux-build ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
     DTC_FLAGS="-@" -j"$(nproc)" mediatek/mt6877-xiaomi-ruby.dtb
+
+# 构建可加载模块并暂存 /lib/modules/<release>。
+SRC="$PWD" B=/path/to/ruby-linux-build OUT=/path/to/modules \
+    bash /path/to/ruby-linux/tools/kernel/build-modules.sh
 ```
 
-公开仓 CI 使用同一流程：`.github/workflows/kernel.yml` 在 `ubuntu-26.04`（x86_64 交叉编译）构建 `Image` 与 `ruby` DTB；`.github/workflows/mesa.yml` 在 `ubuntu-26.04-arm` 上原生构建 Mesa 26.3.2 并应用 `patches/s8-mesa/0001`。原厂 connectivity G0 栈未纳入本公开仓（见 [compatibility.md](compatibility.md)），Wi-Fi/蓝牙仅在本地私有构建中验证。
+暂存出的模块树（`/path/to/modules/lib/modules/<release>`）需安装到目标 rootfs 的
+`/lib/modules/` 下，`modprobe` 才能加载 FUSE、bridge/VLAN、binfmt_misc、
+conntrack/NAT 与 iptables filter 模块；`tools/rootfs/build-rootfs.sh` 可用
+`KMOD_STAGE=/path/to/modules` 接收该目录。内建的 ZRAM、PSI、userfaultfd、nftables 核心、
+VETH 与 socket 诊断不依赖模块树。
 
-构建配置：`tools/kernel/ruby.config` 已启用 MCUPM CPU DVFS 选项（`CONFIG_MTK_MBOX`、`CONFIG_MTK_TINYSYS_IPI`、`CONFIG_MTK_MCUPM`、`CONFIG_MTK_MCUPM_CPUFREQ`），与参考构建对齐；MCUPM 固件由引导器加载，因此按公开片段构建的内核包含 CPU 调频。原厂 Wi-Fi/蓝牙栈不在本仓库中，`CONFIG_MTK_COMBO*`、`CONFIG_MTK_BTIF`、`CONFIG_MTK_COMBO_BT` 在配置片段中保持注释（默认关闭），仅在外部补齐该栈并取消注释后才会生效。详见 [compatibility.md](compatibility.md#已知问题与边界)。
+公开仓 CI 使用同一流程：`.github/workflows/kernel.yml` 在 `ubuntu-26.04`（x86_64 交叉编译）
+构建 `Image`、`ruby` DTB 与可加载模块，并上传 `Image`、DTB 和
+`ruby-modules-<release>.tar.gz`；`.github/workflows/mesa.yml` 在 `ubuntu-26.04-arm` 上原生
+构建 Mesa 26.3.2 并应用 `patches/s8-mesa/0001`。原厂 connectivity G0 栈未纳入本公开仓
+（见 [compatibility.md](compatibility.md)），Wi-Fi/蓝牙仅在本地私有构建中验证。
+
+构建配置：`tools/kernel/ruby.config` 已启用 MCUPM CPU DVFS 选项（`CONFIG_MTK_MBOX`、
+`CONFIG_MTK_TINYSYS_IPI`、`CONFIG_MTK_MCUPM`、`CONFIG_MTK_MCUPM_CPUFREQ`），与参考构建
+对齐；MCUPM 固件由引导器加载，因此按公开片段构建的内核包含 CPU 调频。它同时启用现代桌面
+功能（ZRAM/zstd、PSI、userfaultfd、binfmt_misc、FUSE/bridge/VLAN、
+nftables/iptables/conntrack、socket 诊断），不需要新增内核补丁。由于 LK 内核槽长度固定，
+较大的网络/文件系统辅助功能以可加载模块提供而非内建。原厂 Wi-Fi/蓝牙栈不在本仓库中，
+`CONFIG_MTK_COMBO*`、`CONFIG_MTK_BTIF`、`CONFIG_MTK_COMBO_BT` 在配置片段中保持注释
+（默认关闭），仅在外部补齐该栈并取消注释后才会生效。详见
+[compatibility.md](compatibility.md#已知问题与边界)。
 
 刷机前校验单个 DTB 与 binding：
 
@@ -74,7 +96,7 @@ python3 tools/wsl/pack-boot.py \
     --out /path/to/images/boot-b.img
 ```
 
-`pack-boot.py` 会保留原厂 DTB/AVB 尾部与 ramdisk 槽布局；需要时用 `dtbo-wrap.sh` 生成 LK DTBO 容器。内核超出原厂槽容量时使用 `pack-boot-zopfli.py`，参数同上。
+`pack-boot.py` 会保留原厂 DTB/AVB 尾部与 ramdisk 槽布局；需要时用 `dtbo-wrap.sh` 生成 LK DTBO 容器。内核超出原厂槽容量时使用 `pack-boot-zopfli.py`，参数同上；启用现代桌面功能后 Image 通常超出原厂槽，因此一般使用 `pack-boot-zopfli.py` 打包。
 
 ### 开机屏幕标记（蓝屏 / 绿屏）
 

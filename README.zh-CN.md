@@ -37,6 +37,7 @@ Redmi Note 12 Pro 5G（`ruby`，联发科 MT6877V/TTZA）在 Linux 7.3.7 上的�
 | 电源与电池 | 已验证 | MT6360 充电（只读）、TI BQ28Z610 电量计与温度 |
 | 温控 | 已验证 | LVTS 热区与硬件保护、CPU/GPU passive trip 与 cooling map |
 | CPU 调频 | 已验证 | MCUPM 托管大小核 DVFS、schedutil、capacity-dmips；公开配置已启用 MCUPM/MBOX 选项 |
+| 内核功能 | 已验证 | ZRAM（zstd）swap、PSI、userfaultfd、binfmt_misc、FUSE/bridge/VLAN、nftables/iptables/conntrack 与 socket 诊断；较大的辅助功能为可加载模块，安装到 `/lib/modules/<release>` |
 | 用户态 | 已验证 | Ubuntu 26.04 + Plasma Mobile 6.6.5、Mesa Panfrost、KWin GPU 渲染 |
 | 平台 suspend | 未启用 | sleep target 已 mask，需单独验证 |
 | 音频、Modem、相机 | 未覆盖 | 本阶段不在范围内 |
@@ -55,7 +56,7 @@ Redmi Note 12 Pro 5G（`ruby`，联发科 MT6877V/TTZA）在 Linux 7.3.7 上的�
 | suspend / deep suspend | 未启用 | sleep target 已 mask；强行进入 deep suspend 可能黑屏且无法唤醒，需长按电源 10–15s 恢复。 |
 | 刷新率 / 亮度边界 | 已知限制 | 支持 60/120Hz；DPMS off→on 唤醒回 preferred 60Hz（120Hz 不持久化）。运行态亮度正常；视频流启动瞬间过早/过快写 DCS 亮度会花屏。 |
 | 其他偶发事件 | 已知，持续跟踪 | 偶发 GPU `gpu sched timeout` / `AS_ACTIVE` 复位、启动时 UFS `saved_uic_err 0x2`，以及私有连通构建的 `ahb_apb_timeout` 日志噪声。 |
-| 公开构建配置 | 边界 | 公开 `tools/kernel/ruby.config` 已启用 MCUPM CPU DVFS 选项（`MTK_MBOX`/`MTK_TINYSYS_IPI`/`MTK_MCUPM`/`MTK_MCUPM_CPUFREQ`），与参考构建对齐；MCUPM 固件由引导器加载。原厂 Wi-Fi/蓝牙栈不在公开源码树中，对应配置开关在 `ruby.config` 中保持注释（默认关闭），仅在外部补齐该栈后取消注释才会生效。 |
+| 公开构建配置 | 边界 | 公开 `tools/kernel/ruby.config` 已启用 MCUPM CPU DVFS 选项（`MTK_MBOX`/`MTK_TINYSYS_IPI`/`MTK_MCUPM`/`MTK_MCUPM_CPUFREQ`）以及现代桌面功能（ZRAM/zstd、PSI、userfaultfd、binfmt_misc、FUSE/bridge/VLAN、nftables/iptables/conntrack、socket 诊断）。由于 LK 内核槽长度固定，较大的网络/文件系统辅助功能以可加载模块提供；请将 CI 生成的模块树（`ruby-modules-<release>.tar.gz`）安装到 `/lib/modules/<uname -r>`。原厂 Wi-Fi/蓝牙栈不在公开源码树中，对应配置开关在 `ruby.config` 中保持注释（默认关闭），仅在外部补齐该栈后取消注释才会生效。 |
 
 ## 设备连接与默认访问方式
 
