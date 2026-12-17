@@ -38,6 +38,8 @@ make O=/path/to/ruby-linux-build ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
 
 公开仓 CI 使用同一流程：`.github/workflows/kernel.yml` 在 `ubuntu-26.04`（x86_64 交叉编译）构建 `Image` 与 `ruby` DTB；`.github/workflows/mesa.yml` 在 `ubuntu-26.04-arm` 上原生构建 Mesa 26.3.2 并应用 `patches/s8-mesa/0001`。原厂 connectivity G0 栈未纳入本公开仓（见 [compatibility.md](compatibility.md)），Wi-Fi/蓝牙仅在本地私有构建中验证。
 
+构建配置边界：`tools/kernel/ruby.config` 有意关闭 `CONFIG_MTK_COMBO*`、`CONFIG_MTK_BTIF`、`CONFIG_MTK_COMBO_BT`，也没有启用 `CONFIG_MTK_MBOX`、`CONFIG_MTK_TINYSYS_IPI`、`CONFIG_MTK_MCUPM`、`CONFIG_MTK_MCUPM_CPUFREQ`；严格按公开片段构建得到的是没有 MCUPM CPU DVFS 的 D 方案核心内核。参考 MCUPM 构建显式启用这些选项（`scripts/config --file "$B/.config" -e MTK_MBOX -e MTK_TINYSYS_IPI -e MTK_MCUPM -e MTK_MCUPM_CPUFREQ` 后 `olddefconfig`）。不要把公开 CI 产物等同于本地完整功能构建；详见 [compatibility.md](compatibility.md#已知问题与边界)。
+
 刷机前校验单个 DTB 与 binding：
 
 ```sh
@@ -72,7 +74,21 @@ python3 tools/wsl/pack-boot.py \
     --out /path/to/images/boot-b.img
 ```
 
-`pack-boot.py` 会保留原厂 DTB/AVB 尾部与 ramdisk 槽布局；需要时用 `dtbo-wrap.sh` 生成 LK DTBO 容器。
+`pack-boot.py` 会保留原厂 DTB/AVB 尾部与 ramdisk 槽布局；需要时用 `dtbo-wrap.sh` 生成 LK DTBO 容器。内核超出原厂槽容量时使用 `pack-boot-zopfli.py`，参数同上。
+
+### 开机屏幕标记（蓝屏 / 绿屏）
+
+`pack-boot.py` 嵌入的 shim 会在启动时把 LK 显存（`0x7cdfc000`，大小 `0x9f6e00`）刷成蓝色
+（`0xff102030`），搬运内核后再刷成绿色（`0xff00a000`）。正常顺序是 **LK logo → 蓝 → 绿 →
+黑底跑码/系统**，每次启动短暂蓝绿屏是正常现象。蓝屏卡住表示 shim 未执行完（搬运/拷贝/
+TOPRGU）；绿屏卡住表示已进入内核但早期挂死。设备无外露 UART；可长按电源 10–15s 后进
+fastboot 恢复，能在系统内启动时用 `journalctl -b -1` 取证。详见
+[compatibility.md](compatibility.md#已知问题与边界)。
+
+参考镜像通过 `--cmdline-append` 传入 bring-up workaround（不可上游）：
+`panic=15 pstore clk_ignore_unused mtk_pmic_wrap.skip_init=1 fw_devlink=permissive`，以及可选
+诊断参数（`panic_on_rcu_stall=1 softlockup_panic=1 hung_task_panic=1 initcall_debug` 和 ramoops
+区域）。对应驱动/处理可上游后应移除这些绕过。
 
 ## 4. 刷机与验证
 
@@ -92,6 +108,33 @@ dmesg | grep -Ei 'iommu|panfrost|dsi|ufs|thermal'
 cat /sys/class/power_supply/bq28z610-0/temp
 ```
 
+### 设备访问与 SSH
+
+- **设备侧（`usb0`）**：initramfs 将 `usb0` 设为静态 `192.168.7.2/24`；rootfs 的
+  `ruby-usb0-net.sh` 每次启动重复设置同一地址。NetworkManager 配置了
+  `unmanaged-devices=interface-name:usb0`。SSH 默认走这条 USB NCM 链路，不走 Wi-Fi。
+- **主机侧**：把 USB NCM 网卡（Linux 上的 `enx*` / `usb0`，Windows 上的 NCM/RNDIS 网卡）设为
+  静态 `192.168.7.1/24`：
+
+  ```sh
+  # Linux 主机示例；<usb-iface> 用 ip link 看到的 NCM 网卡名替换
+  sudo ip addr add 192.168.7.1/24 dev <usb-iface>
+  sudo ip link set <usb-iface> up
+  ```
+
+  Windows 上在 NCM/RNDIS 网卡属性中设置同一 IPv4 与掩码。initramfs 也把 `192.168.7.1` 作为
+  `usb0` 的默认网关。
+- **SSH 访问**：`root@192.168.7.2`。公开 rootfs 启用 `openssh-server`（22 端口，
+  `PermitRootLogin yes`，`PasswordAuthentication yes`）；密码由构建 rootfs 时的环境变量提供
+  （`RUBY_USER_PASSWORD`，可选 `RUBY_ROOT_PASSWORD`），仓库不含默认密码。主机密钥由
+  `ruby-firstboot.sh` 在首次启动时生成。initramfs 的 dropbear 监听 22 端口，仅接受密码认证。
+- **`tools/wsl/rubyssh.sh` 默认值**：`RUBY_HOST=192.168.7.2`、密钥 `RUBY_KEY=~/.ssh/ruby_key`、
+  密码 `RUBY_PASS`（密钥被拒时需要）。认证先试密钥，再回落到 `sshpass`；端口先探测 `2222`，
+  不通则回落到 `22`（`-r` 强制 2222，`-i` 强制 22）。参考 rootfs 的 OpenSSH 监听 22 端口，
+  因此正常情况下走回落端口。
+- **设备账户**：`ruby`（UID 1000，sudo）与 `root`；tty1 自动登录桌面会话；NetworkManager
+  管理 Wi-Fi（`wlan0`），`usb0` 不交给 NetworkManager。
+
 ## 恢复
 
 返回 Android：将原厂 boot 镜像写回 A 槽并刷回原厂 misc 镜像：
@@ -101,5 +144,14 @@ fastboot flash boot_a /path/to/stock-boot_a.img
 fastboot flash misc /path/to/misc-slot-a.img
 fastboot reboot
 ```
+
+恢复边界说明：
+
+- 本机 Linux 内 `boot_a`/`boot_b` 分区有写保护，必须通过 `fastboot`（或文档中的恢复流程）写入，
+  不能在运行中的系统里直接 `dd`。
+- 失败启动（包括蓝/绿屏静默挂死）会消耗 LK 的 A/B 重试计数；保留 A 槽原厂镜像，实验失败后
+  重刷对应 `misc-slot-*` 镜像。
+- 设备无响应时，长按电源 10–15s 断电，再用音量下 + 电源进 fastboot 刷回 known-good 镜像。
+  平台 suspend 未实现，强行 suspend 也可能黑屏，需要同样的恢复步骤。
 
 `tools/win/` 中的脚本实现了序列号检查与回退流程，使用前请调整路径和序列号占位符。

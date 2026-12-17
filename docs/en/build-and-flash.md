@@ -38,6 +38,8 @@ make O=/path/to/ruby-linux-build ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
 
 Public CI runs the same flow: `.github/workflows/kernel.yml` cross-compiles `Image` and the `ruby` DTB on `ubuntu-26.04` (x86_64), and `.github/workflows/mesa.yml` builds Mesa 26.3.2 with `patches/s8-mesa/0001` natively on `ubuntu-26.04-arm`. The vendor connectivity G0 stack is not included in this public repository (see [compatibility.md](compatibility.md)); Wi-Fi/Bluetooth are verified only in a local private build.
 
+Build configuration boundary: `tools/kernel/ruby.config` keeps `CONFIG_MTK_COMBO*`, `CONFIG_MTK_BTIF` and `CONFIG_MTK_COMBO_BT` off. It also does not enable `CONFIG_MTK_MBOX`, `CONFIG_MTK_TINYSYS_IPI`, `CONFIG_MTK_MCUPM` or `CONFIG_MTK_MCUPM_CPUFREQ`, so a kernel built strictly from the public fragment is the D-plan core kernel without MCUPM CPU DVFS. The reference MCUPM build enables those options explicitly (`scripts/config --file "$B/.config" -e MTK_MBOX -e MTK_TINYSYS_IPI -e MTK_MCUPM -e MTK_MCUPM_CPUFREQ` and `olddefconfig`). Do not assume the public CI artifact equals the local full-feature build; see [compatibility.md](compatibility.md#known-issues-and-boundaries).
+
 Validate a single DTB and the bindings before flashing:
 
 ```sh
@@ -72,7 +74,22 @@ python3 tools/wsl/pack-boot.py \
     --out /path/to/images/boot-b.img
 ```
 
-`pack-boot.py` preserves the stock DTB/AVB tail and ramdisk slot layout; `dtbo-wrap.sh` creates the LK DTBO container when required.
+`pack-boot.py` preserves the stock DTB/AVB tail and ramdisk slot layout; `dtbo-wrap.sh` creates the LK DTBO container when required. When the kernel payload exceeds the stock-sized slot, use `pack-boot-zopfli.py` with the same arguments.
+
+### Boot screen markers
+
+The shim embedded by `pack-boot.py` paints the LK framebuffer (`0x7cdfc000`, size `0x9f6e00`) solid
+blue (`0xff102030`) when it starts and solid green (`0xff00a000`) after relocating the kernel. The
+normal sequence is **LK logo → blue → green → boot console (black)**; a short blue/green flash on
+every boot is expected. A stuck blue screen means the shim did not finish (relocation/copy/TOPRGU);
+a stuck green screen means the kernel was entered but hung early. There is no externally accessible
+UART; recover by a 10–15 s power press and fastboot, and capture `journalctl -b -1` when the system
+boots far enough. See [compatibility.md](compatibility.md#known-issues-and-boundaries).
+
+The reference images pass bring-up cmdline workarounds through `--cmdline-append` (not upstreamable):
+`panic=15 pstore clk_ignore_unused mtk_pmic_wrap.skip_init=1 fw_devlink=permissive` plus optional
+diagnostic options (`panic_on_rcu_stall=1 softlockup_panic=1 hung_task_panic=1 initcall_debug`
+and a ramoops region). Remove these once the corresponding drivers/handling are upstreamable.
 
 ## 4. Flash and verify
 
@@ -92,6 +109,35 @@ dmesg | grep -Ei 'iommu|panfrost|dsi|ufs|thermal'
 cat /sys/class/power_supply/bq28z610-0/temp
 ```
 
+### Device access and SSH
+
+- **Device side (`usb0`)**: the initramfs sets `usb0` to static `192.168.7.2/24`; the rootfs service
+  `ruby-usb0-net.sh` applies the same address on every boot. NetworkManager is configured with
+  `unmanaged-devices=interface-name:usb0`. SSH uses this USB NCM link, not Wi-Fi.
+- **Host side**: configure the USB NCM interface (Linux `enx*` / `usb0`, Windows NCM/RNDIS adapter)
+  to static `192.168.7.1/24`:
+
+  ```sh
+  # Linux host example; replace <usb-iface> with the NCM interface shown by `ip link`
+  sudo ip addr add 192.168.7.1/24 dev <usb-iface>
+  sudo ip link set <usb-iface> up
+  ```
+
+  On Windows, set the same IPv4 address and mask on the NCM/RNDIS network adapter. The initramfs
+  also uses `192.168.7.1` as the default gateway over `usb0`.
+- **SSH access**: `root@192.168.7.2`. The public rootfs enables `openssh-server` on port 22
+  (`PermitRootLogin yes`, `PasswordAuthentication yes`); passwords are supplied at rootfs build time
+  (`RUBY_USER_PASSWORD`, optional `RUBY_ROOT_PASSWORD`), and no default password is shipped. Host
+  keys are regenerated on first boot by `ruby-firstboot.sh`. The initramfs dropbear listens on
+  port 22 and accepts password authentication only.
+- **`tools/wsl/rubyssh.sh` defaults**: `RUBY_HOST=192.168.7.2`, key `RUBY_KEY=~/.ssh/ruby_key`,
+  password `RUBY_PASS` (required when no key is accepted). It tries the key first and then falls
+  back to `sshpass`; the port is auto-selected by probing `2222` first and falling back to `22`
+  (`-r` forces 2222, `-i` forces 22). On the reference rootfs OpenSSH listens on port 22, so the
+  fallback port is the normal path.
+- **Device accounts**: `ruby` (UID 1000, sudo) and `root`; tty1 autologin is enabled for the
+  desktop session; NetworkManager manages Wi-Fi (`wlan0`) and excludes `usb0`.
+
 ## Recovery
 
 To return to Android, flash the stock boot image back to slot A and the stock misc image:
@@ -101,5 +147,15 @@ fastboot flash boot_a /path/to/stock-boot_a.img
 fastboot flash misc /path/to/misc-slot-a.img
 fastboot reboot
 ```
+
+Notes on recovery boundaries:
+
+- Boot partitions (`boot_a`/`boot_b`) are write-protected from Linux on this unit; use `fastboot`
+  (or the documented recovery flow), not `dd` from the running system.
+- Failed boots, including silent blue/green hangs, consume the LK A/B retry counter. Keep slot A
+  stock and reflash the matching `misc-slot-*` image after failed experiments.
+- If the device is unresponsive, hold the power key for 10–15 s, then enter fastboot with
+  volume-down + power and flash a known-good image. Platform suspend is not implemented; forcing
+  suspend can cause a black screen requiring the same recovery.
 
 The helper scripts in `tools/win/` implement the serial check and revert flow. Adjust paths and the serial placeholder before use.

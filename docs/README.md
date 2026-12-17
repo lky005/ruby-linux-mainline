@@ -7,7 +7,7 @@ Concise, verified documentation. English and Chinese files mirror each other.
 | Topic | English | 中文 |
 |---|---|---|
 | Overview | [en/overview.md](en/overview.md) | [zh-CN/overview.md](zh-CN/overview.md) |
-| Compatibility and hardcoded assumptions | [en/compatibility.md](en/compatibility.md) | [zh-CN/compatibility.md](zh-CN/compatibility.md) |
+| Compatibility, actual hardware IDs and known issues | [en/compatibility.md](en/compatibility.md) | [zh-CN/compatibility.md](zh-CN/compatibility.md) |
 | Verified features | [en/features.md](en/features.md) | [zh-CN/features.md](zh-CN/features.md) |
 | Build and flash | [en/build-and-flash.md](en/build-and-flash.md) | [zh-CN/build-and-flash.md](zh-CN/build-and-flash.md) |
 | Patch series | [en/patches.md](en/patches.md) | [zh-CN/patches.md](zh-CN/patches.md) |

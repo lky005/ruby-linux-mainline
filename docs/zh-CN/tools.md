@@ -29,4 +29,17 @@
 
 ## 设备辅助
 
-`tools/win/flash.ps1`、`check-usb.ps1`、`revert-android.ps1` 接受序列号参数，默认值为 `YOUR_DEVICE_SERIAL`；刷机前请替换为目标设备序列号并核对。rootfs overlay 与 `rubyssh.sh` 使用 USB NCM 调试地址 `192.168.7.2/24`。
+`tools/win/flash.ps1`、`check-usb.ps1`、`revert-android.ps1` 接受序列号参数，默认值为
+`YOUR_DEVICE_SERIAL`；刷机前请替换为目标设备序列号并核对。这些脚本假定原厂 boot 镜像与对应
+`misc-slot-*` 镜像放在脚本顶部配置的路径下。
+
+默认设备访问方式（另见 [build-and-flash.md](build-and-flash.md#设备访问与-ssh)）：
+
+- **USB NCM 链路**：设备侧 `usb0` 静态 `192.168.7.2/24`（NetworkManager 将 `usb0` 设为
+  unmanaged）；主机侧 USB NCM 网卡静态 `192.168.7.1/24`。SSH 走该链路，不走 Wi-Fi。
+- **`rubyssh.sh` 默认值**：`RUBY_HOST=192.168.7.2`、密钥 `RUBY_KEY=~/.ssh/ruby_key`、密码
+  `RUBY_PASS`（密码回退；仓库不含默认密码）。认证先试密钥再试密码；端口自动探测 `2222` 后
+  回落 `22`，`-r` 强制 2222，`-i` 强制 22。公开构建的 rootfs OpenSSH 监听 22 端口；initramfs
+  的 dropbear 监听 22 端口，仅接受密码认证。
+- **`dev-push-boot.sh`**：默认端口 `2222`、`root@192.168.7.2`；rootfs OpenSSH 监听 22 时请显式
+  传入端口 `22`。

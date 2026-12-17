@@ -23,9 +23,16 @@
 - 首次刷机前备份 `boot_a`、`boot_b`、`misc`，并保留原厂 boot 镜像。
 - 用 `fastboot devices` 核对设备序列号；空输出不代表成功。
 - A 槽保持原厂镜像，便于引导回退。
-- 使用正确的槽位与 `misc` 镜像，避免反复失败启动耗尽重试计数。
+- 使用正确的槽位与 `misc` 镜像；失败启动（包括蓝/绿屏静默挂死）会消耗 A/B 重试计数，实验
+  失败后重刷对应 `misc-slot-*` 镜像。
+- boot 分区在 Linux 内有写保护（`DATA PROTECT`），`boot_a`/`boot_b` 只能通过 `fastboot` 写入，
+  不要在运行中的系统里用 `dd` 写。
 - 保持稳定的 USB 连接，电量高于 50%。
-- 测试挂死时按文档中的电源键/fastboot 流程恢复，再刷回已知可用镜像。
+- 测试挂死时按文档中的电源键/fastboot 流程恢复，再刷回已知可用镜像：长按电源 10–15s 断电，
+  再用音量下 + 电源进 fastboot。蓝/绿屏卡住表示内核未到 console；平台 suspend 未实现，强行
+  deep suspend 也会导致黑屏。
+- 原厂 LK 的 ramoops 区域每次启动会被重写，`pstore` 可能为空。系统还能启动时抓
+  `journalctl -b -1`，并保留 known-good 恢复镜像。
 
 ## 环境说明
 

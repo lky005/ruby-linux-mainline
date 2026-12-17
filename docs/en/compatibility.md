@@ -8,18 +8,25 @@ This project targets one device and one kernel baseline. It is not a generic MT6
 
 | Component | Tested value | Compatibility boundary |
 |---|---|---|
-| Device | Redmi Note 12 Pro 5G (`ruby`) | Other models sharing MT6877 are not supported or tested |
-| SoC | MediaTek MT6877 (2x A78 + 6x A55, Mali-G68 MC4) | Board DTS, clocks, regulators, thermal and GPU values are SoC/board-specific |
+| Device | Redmi Note 12 Pro 5G (`ruby`), DT model `MT6877V/TTZA` | Other models sharing MT6877 are not supported or tested |
+| SoC | MediaTek MT6877V/TTZA (2x Cortex-A78 + 6x Cortex-A55) | Board DTS, clocks, regulators, thermal and GPU values are SoC/board-specific |
 | Kernel | Linux 7.3.7 (`v7.3.7`) | Patches are generated against `v7.3.7`; other kernel versions require rebasing and re-testing |
 | Bootloader | Stock LK with A/B slots | Boot image layout and LK adaptation assume this stock bootloader and stock boot image |
 | Display panel | `m16_36_02_0b` DSI/DSC VDO panel, 60/120 Hz | Panel compatible string, timings, DSC and GPIOs are hardcoded for this panel |
-| Touch | Goodix GT9916R on SPI3 | Other touch controllers/GPIOs are not covered |
-| PMIC / charger / gauge | MT6359P, MT6360 (charger read-only), TI BQ28Z610 on i2c11 | Different PMIC, charger or gauge wiring is not verified |
-| Connectivity | MT6635 combo (Wi-Fi + Bluetooth) | Verified in a local private build only; the vendor connectivity G0 stack is not included in this public repository and matching firmware/NVRAM files are not included |
-| Storage | UFS; tested on a 256 GB unit | Partition layout, `nvdata` label/device path and rootfs placement are device-specific |
+| Touch | Goodix GT9916R on SPI3 (`spi0.0`, modalias `spi:gt9916`, driver `goodix-berlin-spi`) | Other touch controllers/GPIOs are not covered |
+| PMIC / regulators | MediaTek MT6359P on pwrap (`10026000.pwrap:mt6359-pmic`) and MediaTek MT6315 on SPMI (`mt6315-regulator`, probed at `spmi-0` address `0-06`) | Different PMIC/SPMI wiring is not verified |
+| Charger | MediaTek MT6360 (`i2c 0-0034`, compatible `mediatek,mt6360`), charge telemetry read-only | Charger writes, Type-C PD, OTG, LED and ADC paths are not enabled |
+| Battery gauge | Texas Instruments BQ28Z610 (`i2c11`, address `0x55`, sysfs `bq28z610-0`); MT6359 gauge disabled | Different gauge wiring or calibration is not verified |
+| GPU | ARM Mali-G68 MC4 (`13000000.gpu`, Panfrost) | MFG clocks/OPP and EEMGPU calibration are board-specific |
+| Connectivity | MediaTek MT6635 / CONNAC2X SOC5_0 combo (chip ID `0x66358a11`) | Verified in a local private build only; the vendor connectivity G0 stack is not included in this public repository and matching firmware/NVRAM files are not included |
+| Storage | Samsung KM8F9001JM-B813 UFS (`rev 0700`); tested on a 256 GB unit | Other UFS parts are not verified; partition layout, `nvdata` label/device path and rootfs placement are device-specific |
 | Memory map | Device-specific reserved memory, CMA and ramoops regions | Changing RAM size or reserved-memory layout requires DTS changes and re-testing |
 | Host / toolchain | WSL2 Ubuntu 26.04, aarch64-linux-gnu-gcc 15.2.0, dtc 1.7.2 | Other hosts/toolchains may work but are not verified |
 | Userland | Ubuntu 26.04 + Plasma Mobile 6.6.5, Mesa Panfrost staging | Package list and build scripts assume this Ubuntu release and external Mesa/deb inputs |
+
+The IDs above are observed on the single reference unit. Other units of the same model may use
+different subsystem vendors; re-check the IDs from the device tree or `/sys` before applying DTS,
+regulator, GPIO or firmware changes.
 
 ## What is implemented, what is hardcoded, and what is a workaround
 
@@ -33,12 +40,103 @@ This project targets one device and one kernel baseline. It is not a generic MT6
 | Thermal policy | Implemented with fixed trips | 75°C passive trip with 10°C hysteresis, 113.5°C critical trip, 117°C LVTS hardware protection |
 | CPU DVFS | Implemented via MCUPM | Little cluster 500–2000 MHz, big cluster 650–2600 MHz; capacity-dmips values hardcoded |
 | Display pipeline | Implemented with panel-specific setup | DSI/DSC timings, 60/120 Hz modes, GCE stream-start sequencing and DISP power domain are board-specific |
-| Rootfs user/network/locale | Hardcoded defaults | User `ruby` (UID 1000), `zh_CN.UTF-8`, tty1 autologin, USB NCM `192.168.7.2/24`, `nvdata` import and firmware path `/lib/firmware/mediatek/mt6895/` |
-| Rootfs desktop workarounds | Local workarounds | EGL GL→ES fallback shim with `LD_PRELOAD`, lockscreen software rendering wrapper, patched `plasma-settings` deb and pinned Mesa staging; not upstream |
-| Platform suspend | Not implemented | Sleep targets are masked; deep suspend is not supported |
-| Early-boot fbcon/IOMMU race | Known issue, not fixed | Intermittent display/IOMMU race observed during boot; keep recovery image available |
+| Rootfs user/network/locale | Hardcoded defaults | User `ruby` (UID 1000), `zh_CN.UTF-8`, tty1 autologin, USB NCM `usb0` static `192.168.7.2/24` (host side `192.168.7.1/24`), `nvdata` import and firmware path `/lib/firmware/mediatek/mt6895/` |
+| Rootfs SSH access | Hardcoded defaults | OpenSSH on port 22 (`PermitRootLogin yes`, password auth); passwords are supplied at rootfs build time (`RUBY_USER_PASSWORD`, optional `RUBY_ROOT_PASSWORD`); `rubyssh.sh` defaults to `RUBY_HOST=192.168.7.2`, `RUBY_KEY=~/.ssh/ruby_key`, `RUBY_PASS` and probes port 2222 then 22 |
+| Rootfs desktop workarounds | Local workarounds | EGL GL→ES fallback shim with `LD_PRELOAD`, lockscreen software rendering wrapper, patched `plasma-settings` deb and pinned Mesa staging; not upstream. Mixing in other Mesa/Qt staging can reintroduce white windows |
+| Platform suspend | Not implemented | Sleep targets are masked; deep suspend is not supported and can leave a black screen |
+| Early-boot fbcon/IOMMU race | Known issue, not fixed | Intermittent boot garble and/or USB not enumerating (D0); see [Known issues and boundaries](#known-issues-and-boundaries) |
 | Audio / modem / camera | Not implemented | Out of scope for this stage |
 | Upstream submission | Not started | Patches remain local development series |
+
+## Known issues and boundaries
+
+These behaviors were observed on the reference unit. "Verified" in the feature matrix means the
+subsystem was exercised; it does not mean these issues are fixed.
+
+### Boot screen colors (blue / green)
+
+- `pack-boot.py`'s shim paints the LK framebuffer (`0x7cdfc000`, size `0x9f6e00`) solid blue
+  (`0xff102030`) at entry and solid green (`0xff00a000`) after relocating the kernel.
+- Normal sequence: **LK logo → blue → green → boot console (black)**. A short blue/green flash on
+  every boot is expected, not a failure.
+- **Stuck on blue**: the shim did not complete (relocation/copy/TOPRGU problem). **Stuck on green**:
+  the kernel was entered but hung early before the display/console driver came up. `ruby` has no
+  externally accessible UART; use the screen state plus `journalctl -b -1` / ramoops when available.
+- The historical green flash / green boot segment (OVL0 `BGCLR_IN_SEL` leaving the background green)
+  is fixed by `patches/base/0037-drm-mediatek-mt6877-force-OVL-background-to-ROI-color.patch`.
+  The current series should not show a persistent green frame; seeing one means an old image or a
+  missing patch.
+
+### Intermittent boot garble and USB enumeration (D0 fbcon/IOMMU race)
+
+- **Symptom**: occasionally at boot the display shows garble/artifacts and `usb0` does not enumerate
+  for roughly 64 s, or the kernel logs an `mtk-iommu` fault but continues normally.
+- **Cause seen**: fbcon takes over the framebuffer inside `mtk_drm_bind()` and commits while OVL0
+  (`larb0` port 2) still points at the LK framebuffer; `mtk-iommu` raises a translation fault and
+  vblank/flip_done times out (~64 s).
+- **Status**: known, intermittent, not fixed. It is not tied to GPU OPP/voltage or thermal settings.
+  Recover by rebooting or reflashing a known-good image; keep slot A stock. Capture
+  `journalctl -b -1` after an event; the stock LK ramoops region is rewritten on each boot, so
+  pstore may be empty. The fault can also be non-fatal (several log lines, boot continues).
+
+### USB-triggered boot first-frame garble
+
+- **Symptom**: after `poweroff` with USB still attached, VBUS wake (`androidboot.bootreason=usb`)
+  may show a garbled first frame during the boot console; it usually clears by the lock screen.
+- This is a separate boot/display path from cold boot, fastboot reboot and soft reboot; clean
+  cold-boot runs do not cover it. Status: intermittent, not fixed. Record
+  `androidboot.bootreason` when capturing it.
+
+### White-screen hard hang (desktop userland)
+
+- **Symptom**: observed once on Plasma Mobile after scrolling and dragging the brightness slider:
+  the display became pure white while the system stayed alive over SSH; a reboot recovered it.
+  Not reproduced in short retests; status open.
+- The rootfs desktop workarounds (EGL GL→ES shim, software-rendered lock screen wrapper, patched
+  `plasma-settings`, pinned Mesa staging) exist to avoid separate white-window / Qt EGL issues;
+  mixing other Mesa/Qt staging can bring those back.
+
+### Refresh-rate, DPMS and brightness boundaries
+
+- 60 Hz and 120 Hz modes are supported; runtime switching uses DCS `0x2F` over the DSI VM command
+  channel.
+- After DPMS off/on (including wake), the mode falls back to the preferred 60 Hz; 120 Hz is not
+  persisted across DPMS cycles.
+- Brightness via DCS `0x51` works in prepare/disable and runtime updates, but issuing brightness
+  DCS right after starting the video stream can garble the panel; the driver avoids DCS I/O in
+  that window. Some desktop brightness widgets are userland issues, not kernel backlight failures.
+
+### Platform suspend / resume
+
+- Platform suspend and deep suspend are not implemented; sleep targets are masked in the rootfs.
+  Forcing deep suspend can leave a black screen with no wake path; recover with a 10–15 s power
+  press. Do not rely on automatic suspend (desktop power management should stay masked).
+
+### Other intermittent events and device boundaries
+
+- **GPU**: occasional `gpu sched timeout` / `AS_ACTIVE bit stuck` / reset loops have been observed;
+  not fully root-caused. The GPU OPP has a fixed 700 mV floor at 950 MHz and boot-time EEMGPU
+  calibration only (no continuous thermal/aging monitor).
+- **UFS / boot slots**: occasional `saved_uic_err 0x2` / `No active UIC command` messages at boot
+  (boot continues). UFS boot partitions are write-protected from Linux (`DATA PROTECT`), so boot
+  images must be written with `fastboot`. A/B retry counters are consumed by failed boots,
+  including silent hangs; reflash the matching `misc-slot-*` image after a failed experiment and
+  keep slot A stock.
+- **Debug access**: no external UART. Avoid reading `/sys/kernel/debug/clk/clk_summary` or
+  `imp_iic_wrap_c` registers on the running reference unit; those accesses have caused a SEA panic.
+  The reference cmdline uses `clk_ignore_unused`, `mtk_pmic_wrap.skip_init=1` and
+  `fw_devlink=permissive` as bring-up workarounds (not upstreamable).
+- **Connectivity (local private build only)**: matching firmware and NVRAM must be present before
+  boot; `conninfra.cfg` and `regulatory.db` are in the initramfs; NVRAM can take up to about 120 s
+  to become visible to the rootfs; occasional `ahb_apb_timeout` log lines are non-fatal. The public
+  tree omits the G0 stack and the 10 dependent patches.
+- **Public build configuration**: `tools/kernel/ruby.config` intentionally keeps `MTK_COMBO*`,
+  `MTK_BTIF` and `MTK_COMBO_BT` off. It also does not enable `CONFIG_MTK_MBOX`,
+  `CONFIG_MTK_TINYSYS_IPI`, `CONFIG_MTK_MCUPM` or `CONFIG_MTK_MCUPM_CPUFREQ`; a kernel built
+  strictly from the public fragment is the D-plan core build without MCUPM CPU DVFS. The reference
+  MCUPM build enables these options explicitly (and uses `CONFIG_DEFAULT_SECURITY_DAC=y` and
+  `CONFIG_PANIC_ON_OOPS=y` for diagnostics). Do not assume the public CI artifact equals the
+  fully-featured local build.
 
 ## Scripts and placeholders
 

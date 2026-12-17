@@ -13,18 +13,35 @@ Status reflects on-device verification with the Linux 7.3.7 baseline. "Verified"
 | GPU | Verified | Panfrost Mali-G68; MFG PLL/clocks; devfreq 385/670/890/950 MHz; GPU OPP voltage with per-device EEMGPU calibration |
 | Touch | Verified | Goodix GT9916R over SPI3 reports touch events |
 | Keys | Verified | Volume up/down and power key events |
-| Wi-Fi | Verified | 2.4/5 GHz scan and association; single STA netdev; CN regulatory domain service |
-| Bluetooth | Verified | HCI device up, discovery and peer connectivity |
+| Wi-Fi | Verified (local private build only) | 2.4/5 GHz scan and association; single STA netdev; CN regulatory domain service; vendor G0 stack and firmware/NVRAM not in public repo |
+| Bluetooth | Verified (local private build only) | HCI device up, discovery and peer connectivity; vendor BTIF/G0 stack not in public repo |
 | Charger | Verified | MT6360 charger telemetry (read-only) |
 | Battery gauge | Verified | TI BQ28Z610 voltage, current, state of charge and temperature |
 | Thermal | Verified | LVTS zones, 117°C hardware protection, CPU/GPU passive trips at 75°C with 10°C hysteresis and critical trip at 113.5°C |
-| CPU DVFS | Verified | MCUPM-managed little cluster 500–2000 MHz and big cluster 650–2600 MHz with schedutil; capacity-dmips set |
+| CPU DVFS | Verified (reference build) | MCUPM-managed little cluster 500–2000 MHz and big cluster 650–2600 MHz with schedutil; capacity-dmips set; public config needs the MCUPM/MBOX options enabled explicitly (see limitations) |
 | Userland | Verified | Ubuntu 26.04 + Plasma Mobile 6.6.5; Mesa Panfrost; KWin and Plasma render on GPU |
 
 ## Known limitations
 
-- Intermittent fbcon/IOMMU race during early boot has been observed and is not fully fixed.
-- Platform suspend and deep suspend are disabled; sleep targets are masked.
+These are known open issues or hard boundaries; see
+[compatibility.md](compatibility.md#known-issues-and-boundaries) for symptoms, failure meanings and
+recovery steps.
+
+- **Boot screen colors**: the shim intentionally paints blue then green before the kernel console;
+  stuck blue/green indicates a boot failure (no external UART).
+- **Early-boot fbcon/IOMMU race**: intermittent garbled display and non-enumerating USB (~64 s
+  timeout), not fixed.
+- **USB-triggered boot**: may show intermittent first-frame garble (`bootreason=usb`), usually
+  self-clearing at the lock screen.
+- **White-screen hard hang**: one pure-white desktop hang was observed after scroll + brightness
+  change (system stayed alive over SSH); rare and open.
+- **Platform suspend/deep suspend**: not enabled and masked; forcing it can black-screen.
+- **Display boundaries**: 120 Hz is not persisted across DPMS; early/rapid brightness DCS writes
+  during video start can garble.
+- **Other intermittent events**: occasional GPU `gpu sched timeout` and UFS `saved_uic_err 0x2`
+  logs are tracked but not fully fixed.
+- **Public build configuration**: the public `ruby.config` does not enable the MCUPM/MBOX config
+  options; the reference MCUPM CPU DVFS build enables them explicitly.
 - Audio, modem and camera are not implemented.
 - Patches are local development series and have not been submitted upstream.
 - Verification was performed on a single reference device; other hardware revisions may differ.

@@ -1,52 +1,76 @@
 # ruby-linux
 
-Mainline Linux 7.3.7 bring-up for Redmi Note 12 Pro 5G (`ruby`, MediaTek MT6877).
+Mainline Linux 7.3.7 bring-up for Redmi Note 12 Pro 5G (`ruby`, MediaTek MT6877V/TTZA).
 
 This repository collects kernel patch series, device-tree and config fragments, build/rootfs tooling, and verified bring-up documentation. The goal is an independent device tree and upstream-style subsystem drivers instead of runtime modification of the stock DTBO.
 
 [中文说明](README.zh-CN.md)
 
+## Reference hardware
+
+Actual components observed on the reference unit. Other units of the same model may use different parts; verify the IDs before applying DTS, regulator or GPIO changes.
+
+| Component | Reference unit ID / vendor |
+|---|---|
+| SoC | MediaTek MT6877V/TTZA (2x Cortex-A78 + 6x Cortex-A55) |
+| GPU | ARM Mali-G68 MC4 (Panfrost) |
+| PMIC / regulators | MediaTek MT6359P (pwrap) + MediaTek MT6315 (SPMI regulator) |
+| Charger | MediaTek MT6360 (I2C `0x34`, charge telemetry read-only) |
+| Battery gauge | Texas Instruments BQ28Z610 (I2C11 `0x55`) |
+| Touch | Goodix GT9916R (SPI, modalias `spi:gt9916`, driver `goodix-berlin-spi`) |
+| Display panel | `m16_36_02_0b` DSI/DSC VDO panel (60/120 Hz) |
+| Storage | Samsung KM8F9001JM-B813 UFS (`rev 0700`) |
+| Wi-Fi / Bluetooth | MediaTek MT6635 / CONNAC2X SOC5_0 combo (chip ID `0x66358a11`; local private build only) |
+
 ## Status
 
-Verified on one reference device with Linux 7.3.7. Compatibility boundaries and hardcoded assumptions are listed in [docs/en/compatibility.md](docs/en/compatibility.md).
+Verified on one reference device with Linux 7.3.7. Compatibility boundaries and hardcoded assumptions are in [docs/en/compatibility.md](docs/en/compatibility.md).
 
 | Area | Status | Notes |
 |---|---|---|
 | Boot and initramfs | Verified | Independent mainline DTB plus LK adaptation layer; systemd rootfs boot |
 | UFS and PMIC | Verified | UFS host/PHY, pwrap, MT6359 MFD and regulators, runtime PM |
 | Display | Verified | DSI/DSC panel at 60/120 Hz, GCE, backlight, display IOMMU/SMI, DISP power domain |
-| GPU | Verified | Panfrost Mali-G68, MFG PLL/clocks, devfreq 385/670/890/950 MHz, GPU OPP voltage with per-device EEMGPU calibration |
+| GPU | Verified | Panfrost Mali-G68, MFG PLL/clocks, devfreq 385/670/890/950 MHz, GPU OPP with per-device EEMGPU calibration |
 | Input | Verified | Goodix GT9916R touch, volume keys, power key |
-| Connectivity | Verified in local private build only | Wi-Fi 2.4/5 GHz (single STA, CN regulatory) and Bluetooth HCI verified in a local private build; the vendor connectivity G0 stack is not included in this public repository (see [compatibility.md](docs/en/compatibility.md)) |
-| Power and battery | Verified | MT6360 charger (read-only), TI BQ28Z610 battery gauge and temperature |
+| Connectivity | Local private build only | Wi-Fi 2.4/5 GHz and Bluetooth HCI verified in a local private build; the vendor connectivity G0 stack is not included in this public repository |
+| Power and battery | Verified | MT6360 charger (read-only), TI BQ28Z610 gauge and temperature |
 | Thermal | Verified | LVTS zones and hardware protection, CPU/GPU passive trips and cooling maps |
-| CPU DVFS | Verified | MCUPM-managed little/big cluster DVFS with schedutil and capacity-dmips |
+| CPU DVFS | Verified (reference build) | MCUPM-managed little/big cluster DVFS with schedutil and capacity-dmips; see the build configuration boundary below |
 | Userland | Verified | Ubuntu 26.04 + Plasma Mobile 6.6.5, Mesa Panfrost, KWin GPU rendering |
 | Platform suspend | Not enabled | Sleep targets masked; requires separate validation |
 | Audio, modem, camera | Not covered | Out of scope for this stage |
 | Upstream submission | Not started | Patches are local and have not been sent upstream |
 
-## Repository layout
+## Known issues and boundaries
 
-| Path | Contents |
-|---|---|
-| `patches/` | Kernel patch series grouped by topic, based on Linux 7.3.7; apply in `patches/series.order` order |
-| `tools/kernel/` | Config fragment, device-tree fragments, safety path list, gate scripts |
-| `tools/rootfs/` | Rootfs build scripts, overlay files, EGL shim, package list |
-| `tools/wsl/` | Curated build, pack, apply and verification scripts |
-| `tools/win/` | Fastboot flash and Android revert helpers |
-| `docs/` | Concise bilingual documentation (`en/` and `zh-CN/`) |
-| `.github/workflows/` | CI: kernel build on `ubuntu-26.04` (x64 cross) and Mesa build on `ubuntu-26.04-arm` |
-| `LICENSE` | GPL-2.0-only |
+Short summary; detailed symptoms, failure meanings and recovery steps are in [docs/en/compatibility.md](docs/en/compatibility.md#known-issues-and-boundaries).
+
+| Issue / boundary | Status | What to know |
+|---|---|---|
+| Blue then green screen at boot | Expected | `pack-boot.py` shim paints blue (`0xff102030`) then green (`0xff00a000`) to the LK framebuffer. Normal path: LK logo → blue → green → boot console. Stuck blue = shim/copy/TOPRGU; stuck green = kernel early hang (no external UART). |
+| Occasional boot garble and USB not enumerating | Known, not fixed | Early-boot fbcon/IOMMU race (OVL0/larb0 port2 fault → vblank/flip_done timeout, ~64 s). May also be a non-fatal fault log. Reboot or reflash a known-good image; keep slot A stock. |
+| First-frame garble on USB-triggered boot | Known, intermittent | After `poweroff` with USB attached, VBUS wake (`bootreason=usb`) is a separate display path; garbled console usually clears at the lock screen. |
+| Pure white screen / desktop hard hang | Rare, open | Observed once after scroll + brightness change; system remained reachable over SSH; recovered by reboot. Not reproduced in short retests. |
+| Suspend / deep suspend | Not enabled | Sleep targets are masked; forcing deep suspend can black-screen and need a 10–15 s power press to recover. |
+| Refresh rate / brightness boundaries | Known limits | 60/120 Hz supported; DPMS off/on returns to preferred 60 Hz (120 Hz not persisted). Runtime brightness works; early/rapid DCS brightness writes during video start can garble. |
+| Other intermittent events | Known, tracked | Occasional GPU `gpu sched timeout` / `AS_ACTIVE` reset, UFS `saved_uic_err 0x2` at boot, and (private connectivity build) `ahb_apb_timeout` log noise. |
+| Public build configuration | Boundary | Public `tools/kernel/ruby.config` keeps the vendor connectivity stack off and does not enable `MTK_MBOX`/`MTK_TINYSYS_IPI`/`MTK_MCUPM`/`MTK_MCUPM_CPUFREQ`; a strict public build is the D-plan core kernel without MCUPM CPU DVFS. The reference MCUPM build enables them explicitly. |
+
+## Device access
+
+- **USB NCM link (default SSH path)**: the device exposes `usb0` with static `192.168.7.2/24` (set by the initramfs and rootfs `ruby-usb0-net.service`; NetworkManager marks `usb0` unmanaged). Configure the host-side USB NCM adapter to static `192.168.7.1/24` — for example `ip addr add 192.168.7.1/24 dev <usb-iface>; ip link set <usb-iface> up` on Linux, or the same IPv4 on the Windows NCM/RNDIS adapter. SSH uses this USB link, not Wi-Fi.
+- **SSH**: `root@192.168.7.2`. The public rootfs enables OpenSSH on port 22 (`PermitRootLogin yes`, password authentication; passwords are set at rootfs build time and not shipped). `tools/wsl/rubyssh.sh` defaults to `RUBY_HOST=192.168.7.2`, key `RUBY_KEY=~/.ssh/ruby_key`, password `RUBY_PASS`; it tries the key first, then password, probes port `2222` first and falls back to `22` (`-r` forces 2222, `-i` forces 22). The initramfs dropbear uses port 22 with password authentication only.
+- **Device accounts**: `ruby` (UID 1000) and `root`; tty1 autologin is enabled; network service is NetworkManager, with `usb0` excluded from management.
 
 ## Build and flash
 
-See [docs/en/build-and-flash.md](docs/en/build-and-flash.md). This is a device-specific bring-up repository; read [docs/en/safety.md](docs/en/safety.md) before writing anything to a device. Back up the stock partitions and verify the device serial before flashing.
+See [docs/en/build-and-flash.md](docs/en/build-and-flash.md). This is a device-specific bring-up repository; read [docs/en/safety.md](docs/en/safety.md) before writing anything to a device. Back up the stock `boot_a`, `boot_b` and `misc` partitions and verify the device serial before flashing.
 
 ## Documentation
 
-- English: [docs/en/overview.md](docs/en/overview.md), [compatibility.md](docs/en/compatibility.md), [features.md](docs/en/features.md), [build-and-flash.md](docs/en/build-and-flash.md), [patches.md](docs/en/patches.md), [tools.md](docs/en/tools.md), [safety.md](docs/en/safety.md)
-- 中文: [docs/zh-CN/overview.md](docs/zh-CN/overview.md)、[compatibility.md](docs/zh-CN/compatibility.md)、[features.md](docs/zh-CN/features.md)、[build-and-flash.md](docs/zh-CN/build-and-flash.md)、[patches.md](docs/zh-CN/patches.md)、[tools.md](docs/zh-CN/tools.md)、[safety.md](docs/zh-CN/safety.md)
+- English: [overview](docs/en/overview.md), [compatibility](docs/en/compatibility.md), [features](docs/en/features.md), [build-and-flash](docs/en/build-and-flash.md), [patches](docs/en/patches.md), [tools](docs/en/tools.md), [safety](docs/en/safety.md)
+- 中文：[概览](docs/zh-CN/overview.md)、[兼容性与边界](docs/zh-CN/compatibility.md)、[已验证功能](docs/zh-CN/features.md)、[构建与刷机](docs/zh-CN/build-and-flash.md)、[补丁](docs/zh-CN/patches.md)、[工具](docs/zh-CN/tools.md)、[安全与范围](docs/zh-CN/safety.md)
 - Index: [docs/README.md](docs/README.md)
 
 ## Safety and scope

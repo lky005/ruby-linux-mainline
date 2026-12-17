@@ -29,4 +29,18 @@ Paths inside the scripts are generic placeholders (`/path/to/...`). Set the corr
 
 ## Device helpers
 
-`tools/win/flash.ps1`, `check-usb.ps1` and `revert-android.ps1` accept a serial parameter whose default is `YOUR_DEVICE_SERIAL`; replace it with the target device serial and verify it before flashing. The USB NCM debug address `192.168.7.2/24` is used by the rootfs overlay and `rubyssh.sh`.
+`tools/win/flash.ps1`, `check-usb.ps1` and `revert-android.ps1` accept a serial parameter whose
+default is `YOUR_DEVICE_SERIAL`; replace it with the target device serial and verify it before
+flashing. The helper scripts expect the stock boot image and matching `misc-slot-*` image under
+the paths configured at the top of each script.
+
+Default device access (also summarized in [build-and-flash.md](build-and-flash.md#device-access-and-ssh)):
+
+- **USB NCM link**: device `usb0` static `192.168.7.2/24` (NetworkManager leaves `usb0` unmanaged);
+  host USB NCM adapter static `192.168.7.1/24`. SSH uses this link, not Wi-Fi.
+- **`rubyssh.sh` defaults**: `RUBY_HOST=192.168.7.2`, `RUBY_KEY=~/.ssh/ruby_key`, `RUBY_PASS`
+  (password fallback; no default shipped). Auth tries key then password; port is auto-probed
+  `2222` then `22`, `-r` forces 2222 and `-i` forces 22. The rootfs OpenSSH listens on 22 in the
+  public build; the initramfs dropbear listens on 22 with password-only auth.
+- **`dev-push-boot.sh`**: defaults to port `2222`, `root@192.168.7.2`; pass the port explicitly
+  (`22`) when the rootfs OpenSSH is listening there.

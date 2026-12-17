@@ -4,12 +4,12 @@
 
 ## 目标设备与基线
 
-- 设备：Redmi Note 12 Pro 5G（`ruby`）
-- SoC：联发科 MT6877（2×Cortex-A78 + 6×Cortex-A55，Mali-G68 MC4）
+- 设备：Redmi Note 12 Pro 5G（`ruby`），DT model `MT6877V/TTZA`
+- SoC：联发科 MT6877V/TTZA（2×Cortex-A78 + 6×Cortex-A55），ARM Mali-G68 MC4
 - 内核基线：Linux 7.3.7（`v7.3.7`）
-- PMIC：MT6359P；充电：MT6360；电量计：TI BQ28Z610；连通：MT6635 combo
+- 参考机部件：MT6359P + MT6315 PMIC、MT6360 充电、TI BQ28Z610 电量计、Goodix GT9916R 触摸、`m16_36_02_0b` 面板、Samsung KM8F9001JM-B813 UFS、MT6635 combo（仅本地私有构建）
 
-项目使用独立主线设备树，通过标准内核子系统驱动硬件，不依赖运行时修改原厂 DTBO。
+项目使用独立主线设备树，通过标准内核子系统驱动硬件，不依赖运行时修改原厂 DTBO。实际部件 ID 与兼容性边界见 [compatibility.md](compatibility.md)。
 
 ## 启动链
 
@@ -21,6 +21,8 @@
 - 设备树以独立 DTB / DTBO 容器提供。
 
 `pack-boot.py` 与 `dtbo-wrap.sh` 实现该适配层；`tools/kernel/dts/` 提供主线 DTS、显示 include 与 LK 适配 include。
+
+`pack-boot.py` 的 shim 会在进入内核 console 前把 LK 显存依次刷成蓝色和绿色作为启动阶段标记，这是正常现象；蓝/绿屏卡住表示启动失败。启动屏幕与显示问题细节见 [compatibility.md](compatibility.md#已知问题与边界)。
 
 ## 内核组织
 
@@ -36,7 +38,9 @@
 
 ## 范围与边界
 
-- 工作面向特定设备，在单台参考机器上验证。
+- 工作面向特定设备，在单台参考机器上验证；实际部件 ID 见 [compatibility.md](compatibility.md)。
+- 已知未关闭问题（偶发启动花屏/USB 不枚举、USB 触发首帧花屏、罕见白屏硬挂、开机蓝绿屏标记）见 [compatibility.md](compatibility.md#已知问题与边界)。
 - 平台 suspend/deep suspend 未启用。
+- 默认 SSH 通道是 USB NCM `usb0` 静态链路（设备 `192.168.7.2/24`，主机 `192.168.7.1/24`）；见 [build-and-flash.md](build-and-flash.md#设备访问与-ssh)。
 - 音频、Modem、相机未覆盖。
 - 补丁尚未提交上游，仍为开发系列。
