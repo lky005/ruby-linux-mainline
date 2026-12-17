@@ -1,0 +1,264 @@
+From 8003aeb5daa86f21f199d5d6f81a994fffd9f4ee Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 23:36:40 +0800
+Subject: [PATCH] arm64: dts: mediatek: ruby: align CPU/GPU thermal trips with
+ vendor and enable big-core
+
+Align the thermal trips with the vendor MT6877 ATM policy and turn on
+the big-cluster cpufreq policy by default.
+
+- vp0/vp1: replace the mtk_ts_cpu.c fallback trips (65/75/85/100/117 C)
+  and the bring-up linear cooling states with a single passive trip at
+  75 C (hysteresis 10 C): throttling starts at the vendor target Tj of
+  75 C and releases below the vendor 65 C exit point.  Bind the full
+  cpufreq cooling range [0,15].  Add a critical trip at 113.5 C with
+  critical-action = "reboot" matching mtktscpu-sysrst.
+- gpu0/gpu1: add the same 75/10 C passive trip bound to the panfrost
+  devfreq cooling device [0,3], a 113.5 C reboot critical trip, and
+  #cooling-cells on the GPU node for the cooling-map phandle.  No GPU
+  voltage/regulator changes (OPP voltage remains shelved).
+- Enable mediatek,dvfs-big-core by default so both clusters get a
+  mcupm-cpufreq policy (firmware owns the voltages).
+
+LVTS stage-3 hardware protection at 117 C is unchanged.
+
+Safety-Review: docs/en/safety.md (L13 thermal trip alignment,
+user-approved 2026-12-16; DT-only thresholds, no PMIC/regulator/efuse)
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  | 147 ++++++++++--------
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi      |   1 +
+ 2 files changed, 79 insertions(+), 69 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index d7c9c2905..f0d8dd2cf 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -286,40 +286,83 @@ gpu0-thermal {
+ 			polling-delay = <1000>;
+ 			polling-delay-passive = <200>;
+ 			thermal-sensors = <&lvts_ap MT6877_AP_GPU0>;
++			critical-action = "reboot";
++
++			trips {
++				/*
++				 * Vendor ATM config 0: target Tj 75C, exit point 10C
++				 * (65C).  A 75C trip with 10C hysteresis starts
++				 * throttling at 75C and releases below 65C.
++				 */
++				gpu0_alert: gpu0-alert {
++					temperature = <75000>;
++					hysteresis = <10000>;
++					type = "passive";
++				};
++				gpu0_crit: gpu0-crit {
++					temperature = <113500>;
++					hysteresis = <0>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&gpu0_alert>;
++					cooling-device = <&gpu 0 3>;
++				};
++			};
+ 		};
+ 		gpu1-thermal {
+ 			polling-delay = <1000>;
+ 			polling-delay-passive = <200>;
+ 			thermal-sensors = <&lvts_ap MT6877_AP_GPU1>;
++			critical-action = "reboot";
++
++			trips {
++				/*
++				 * Vendor ATM config 0: target Tj 75C, exit point 10C
++				 * (65C).  A 75C trip with 10C hysteresis starts
++				 * throttling at 75C and releases below 65C.
++				 */
++				gpu1_alert: gpu1-alert {
++					temperature = <75000>;
++					hysteresis = <10000>;
++					type = "passive";
++				};
++				gpu1_crit: gpu1-crit {
++					temperature = <113500>;
++					hysteresis = <0>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&gpu1_alert>;
++					cooling-device = <&gpu 0 3>;
++				};
++			};
+ 		};
+ 		vp0-thermal {
+ 			polling-delay = <1000>;
+ 			polling-delay-passive = <200>;
+ 			thermal-sensors = <&lvts_ap MT6877_AP_VP0>;
++			critical-action = "reboot";
+ 
+ 			trips {
+-				vp0_alert0: vp0-alert0 {
+-					temperature = <65000>;
+-					hysteresis = <5000>;
+-					type = "passive";
+-				};
+-				vp0_alert1: vp0-alert1 {
++				/*
++				 * Vendor ATM config 0: target Tj 75C, exit point 10C
++				 * (65C).  A 75C trip with 10C hysteresis starts
++				 * throttling at 75C and releases below 65C.
++				 */
++				vp0_alert: vp0-alert {
+ 					temperature = <75000>;
+-					hysteresis = <5000>;
+-					type = "passive";
+-				};
+-				vp0_alert2: vp0-alert2 {
+-					temperature = <85000>;
+-					hysteresis = <5000>;
+-					type = "passive";
+-				};
+-				vp0_alert3: vp0-alert3 {
+-					temperature = <100000>;
+-					hysteresis = <5000>;
++					hysteresis = <10000>;
+ 					type = "passive";
+ 				};
+ 				vp0_crit: vp0-crit {
+-					temperature = <117000>;
++					temperature = <113500>;
+ 					hysteresis = <0>;
+ 					type = "critical";
+ 				};
+@@ -327,19 +370,7 @@ vp0_crit: vp0-crit {
+ 
+ 			cooling-maps {
+ 				map0 {
+-					trip = <&vp0_alert0>;
+-					cooling-device = <&cpu0 0 4>;
+-				};
+-				map1 {
+-					trip = <&vp0_alert1>;
+-					cooling-device = <&cpu0 0 7>;
+-				};
+-				map2 {
+-					trip = <&vp0_alert2>;
+-					cooling-device = <&cpu0 0 10>;
+-				};
+-				map3 {
+-					trip = <&vp0_alert3>;
++					trip = <&vp0_alert>;
+ 					cooling-device = <&cpu0 0 15>;
+ 				};
+ 			};
+@@ -348,30 +379,21 @@ vp1-thermal {
+ 			polling-delay = <1000>;
+ 			polling-delay-passive = <200>;
+ 			thermal-sensors = <&lvts_ap MT6877_AP_VP1>;
++			critical-action = "reboot";
+ 
+ 			trips {
+-				vp1_alert0: vp1-alert0 {
+-					temperature = <65000>;
+-					hysteresis = <5000>;
+-					type = "passive";
+-				};
+-				vp1_alert1: vp1-alert1 {
++				/*
++				 * Vendor ATM config 0: target Tj 75C, exit point 10C
++				 * (65C).  A 75C trip with 10C hysteresis starts
++				 * throttling at 75C and releases below 65C.
++				 */
++				vp1_alert: vp1-alert {
+ 					temperature = <75000>;
+-					hysteresis = <5000>;
+-					type = "passive";
+-				};
+-				vp1_alert2: vp1-alert2 {
+-					temperature = <85000>;
+-					hysteresis = <5000>;
+-					type = "passive";
+-				};
+-				vp1_alert3: vp1-alert3 {
+-					temperature = <100000>;
+-					hysteresis = <5000>;
++					hysteresis = <10000>;
+ 					type = "passive";
+ 				};
+ 				vp1_crit: vp1-crit {
+-					temperature = <117000>;
++					temperature = <113500>;
+ 					hysteresis = <0>;
+ 					type = "critical";
+ 				};
+@@ -379,19 +401,7 @@ vp1_crit: vp1-crit {
+ 
+ 			cooling-maps {
+ 				map0 {
+-					trip = <&vp1_alert0>;
+-					cooling-device = <&cpu6 0 4>;
+-				};
+-				map1 {
+-					trip = <&vp1_alert1>;
+-					cooling-device = <&cpu6 0 7>;
+-				};
+-				map2 {
+-					trip = <&vp1_alert2>;
+-					cooling-device = <&cpu6 0 10>;
+-				};
+-				map3 {
+-					trip = <&vp1_alert3>;
++					trip = <&vp1_alert>;
+ 					cooling-device = <&cpu6 0 15>;
+ 				};
+ 			};
+@@ -594,22 +604,21 @@ mcupm_share: reserve-memory-mcupm_share {
+  * is (freq_MHz, vproc_code, post_div, clk_div); vproc = code * 625 uV.
+  *
+  * The big cluster (B-table) and CCI (CCI-table) ladders are written too so the
+- * firmware sees the same values as stock, but the driver parks them at their
+- * lowest slot and does not build a cpufreq policy for them, so they stay at
+- * the LK frequency.
++ * firmware sees the same values as stock.  The big cluster gets its own
++ * cpufreq policy by default; the CCI ladder is still parked at its lowest
++ * slot (no CCI devfreq driver).
+  */
+ &{/dvfsp@0011bc00} {
+ 	status = "okay";
+ 	compatible = "mediatek,mt6877-mcupm-dvfs";
+ 	change_flag = <0x01>;
+ 	/*
+-	 * Start the firmware DVFS engine and register the little-cluster
+-	 * cpufreq policy; the big cluster stays parked at the LK frequency.
++	 * Start the firmware DVFS engine and register both cluster cpufreq
++	 * policies (vendor two-cluster DVFS; the firmware owns PLL/voltage).
+ 	 */
+ 	mediatek,dvfs-activate = "full";
+ 	mediatek,dvfs-activate-delay-ms = <100>;
+-	/* Set to 1 to register a big-cluster cpufreq policy (B4 evaluation). */
+-	mediatek,dvfs-big-core = <0>;
++	mediatek,dvfs-big-core = <1>;
+ 
+ 	/* little cluster (A55), 2000..500 MHz */
+ 	L-table = <0x7d0 0x7f 0x01 0x01
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index 6198a9157..db50d8266 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -457,6 +457,7 @@ gpu: gpu@13000000 {
+ 			clocks = <&mfgcfg CLK_MFG_BG3D>;
+ 			clock-names = "core";
+ 			operating-points-v2 = <&gpu_opp_table>;
++			#cooling-cells = <2>;
+ 
+ 			power-domains = <&power MT6877_POWER_DOMAIN_MFG0>,
+ 					<&power MT6877_POWER_DOMAIN_MFG1>,
+-- 
+2.53.0
+

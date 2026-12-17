@@ -1,0 +1,52 @@
+From 8bb8aef1c51784cbbacf39822f8b540bc03703b1 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 08:08:07 +0800
+Subject: [PATCH] arm64: dts: mt6877: wire MT6359 power key as the wakeup key
+
+Add the mediatek,mt6359-keys cell under the vendor PMIC node that the
+mainline mt6397 MFD binds via "mediatek,mt6359-pmic". The key reports
+KEY_POWER and is marked wakeup-source.
+
+phosh blanks the panel by disabling the output (wlr output power
+management) and phoc discards touch on disabled outputs, so the power
+key is the only wake source; phoc treats the keys of this device as
+wakeup keys through the GM_WAKEUP_KEY_DEFAULT udev property.
+
+CONFIG_KEYBOARD_MTK_PMIC=y is enabled in the build config (not part of
+this commit).
+---
+ .../dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi     | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+index 288a96944..596aaaeb0 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+@@ -5,6 +5,8 @@
+  * disabling Linux probing on placeholder nodes.
+  */
+ 
++#include <dt-bindings/input/linux-event-codes.h>
++
+ / {
+ 	/delete-node/ memory@40000000;
+ 
+@@ -754,6 +756,15 @@ mt-pmic {
+ 				interrupt-names = "pwrkey", "pwrkey_r", "homekey", "homekey_r", "bat_h", "bat_l", "fg_cur_h", "fg_cur_l";
+ 			};
+ 
++			keys {
++				compatible = "mediatek,mt6359-keys";
++
++				pwrkey {
++					linux,keycodes = <KEY_POWER>;
++					wakeup-source;
++				};
++			};
++
+ 			pmic_efuse {
+ 				compatible = "mediatek,mt6359-efuse";
+ 				#address-cells = <0x01>;
+-- 
+2.53.0
+

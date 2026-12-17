@@ -1,0 +1,49 @@
+From 7aabbb433b473b0e15cead7a43e49409ac0c6573 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 22:52:49 +0800
+Subject: [PATCH 5/7] Bluetooth: btmtk: register HCI device after chip reaches
+ WORKING
+
+hci_register_dev() queues power_on immediately, but bt_open() rejects
+the open with -EAGAIN while the BTIF chip state is still DISCONNECT.
+With the early HCI_SETUP clear removed, that failed auto open left
+HCI_SETUP set and mgmt reported zero controllers.  Register the HCI
+device after the chip state is set to WORKING so the power_on work can
+open and complete the HCI init sequence normally.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ .../connectivity/bt/mt66xx/btif/btmtk_btif_main.c      | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/btmtk_btif_main.c b/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/btmtk_btif_main.c
+index d9edaa4d2..49f6d83d4 100644
+--- a/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/btmtk_btif_main.c
++++ b/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/btmtk_btif_main.c
+@@ -1553,7 +1553,6 @@ static int btmtk_cif_probe(struct platform_device *pdev)
+ 	btmtk_allocate_hci_device(g_sbdev, HCI_UART);
+ #if (USE_DEVICE_NODE == 0)
+ 	SET_HCIDEV_DEV(g_sbdev->hdev, BTMTK_GET_DEV(cif_dev));
+-	btmtk_register_hci_device(g_sbdev);
+ #endif
+ 
+ 	/* 3. Init power manager */
+@@ -1609,6 +1608,15 @@ static int btmtk_cif_probe(struct platform_device *pdev)
+ 	/* Set ICB cif state */
+ 	btmtk_set_chip_state((void *)g_sbdev, BTMTK_STATE_WORKING);
+ 
++#if (USE_DEVICE_NODE == 0)
++	/* Register HCI only after the chip state is WORKING: hci_register_dev()
++	 * queues power_on immediately, and bt_open() rejects the open with
++	 * -EAGAIN while the state is still DISCONNECT.  A failed early open
++	 * leaves HCI_SETUP set and hides the controller from mgmt.
++	 */
++	btmtk_register_hci_device(g_sbdev);
++#endif
++
+ 	BTMTK_INFO("%s: Done", __func__);
+ 	return 0;
+ }
+-- 
+2.53.0
+

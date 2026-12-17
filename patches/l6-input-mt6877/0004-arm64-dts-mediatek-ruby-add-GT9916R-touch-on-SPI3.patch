@@ -1,0 +1,179 @@
+From f92158a3e8b1383ae41355dcb7387c97a08ba91f Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 00:34:53 +0800
+Subject: [PATCH 04/10] arm64: dts: mediatek: ruby: add GT9916R touch on SPI3
+
+Enable the vendor-style spi3/i2c5 nodes provided by the LK adapt
+shell (they are targets of the stock dtbo applied by the
+bootloader; overriding in place avoids duplicate labels):
+- SPI3: MT6765 SPI controller, GPIO160-163 function 2, IRQ 206.
+- I2C5: MT6877/MT8192 I2C, GPIO132/133 function 1, APDMA clock.
+- MT6360 at 0x34 with IRQB on GPIO4; only the regulator cell is
+  modelled. LDO2 (VTP/AVDD) is fixed at 3.3V and LDO3 (VMC/IOVDD)
+  at 1.8V, always-on. This is the authorised minimal power
+  exception for the touch rails (see docs/en/safety.md);
+  all other MT6360 subdrivers stay disabled in ruby.config so the
+  charger/TCPC/LED/ADC cells can never probe.
+- Goodix GT9916R on SPI3 (mainline goodix_berlin_spi), IRQ GPIO14
+  falling edge, reset GPIO15 active-low, IOVDD load switch on
+  GPIO110 modelled as regulator-fixed.
+---
+ .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  | 131 ++++++++++++++++++
+ 1 file changed, 131 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index e6558f42e..db3d47f95 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -7,6 +7,10 @@
+ 
+ /dts-v1/;
+ 
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/interrupt-controller/irq.h>
++#include <dt-bindings/pinctrl/mt6877-pinfunc.h>
++
+ #include "mt6877.dtsi"
+ #include "mt6877-display.dtsi"
+ 
+@@ -56,6 +60,18 @@ vufs_vccq2_reg: regulator-vufs-vccq2 {
+ 		regulator-always-on;
+ 		regulator-boot-on;
+ 	};
++
++	/* IOVDD load switch for the Goodix touchscreen (GPIO110) */
++	touch_iovdd_reg: regulator-touch-iovdd {
++		compatible = "regulator-fixed";
++		regulator-name = "touch-iovdd";
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++		gpio = <&pio 110 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		regulator-always-on;
++		regulator-boot-on;
++	};
+ };
+ 
+ &uart0 {
+@@ -91,3 +107,118 @@ &ufshci {
+ };
+ 
+ #include "mt6877-xiaomi-ruby-lk-adapt.dtsi"
++
++&pio {
++	i2c5_pins: i2c5-pins {
++		pins {
++			pinmux = <PINMUX_GPIO132__FUNC_SCL5>,
++				 <PINMUX_GPIO133__FUNC_SDA5>;
++			bias-pull-up;
++			drive-strength = <2>;
++		};
++	};
++
++	spi3_pins: spi3-pins {
++		pins {
++			pinmux = <PINMUX_GPIO160__FUNC_SPI3_MO>,
++				 <PINMUX_GPIO161__FUNC_SPI3_MI>,
++				 <PINMUX_GPIO162__FUNC_SPI3_CSB>,
++				 <PINMUX_GPIO163__FUNC_SPI3_CLK>;
++			drive-strength = <2>;
++			bias-disable;
++		};
++	};
++
++	touch_pins: touch-pins {
++		pins {
++			pinmux = <PINMUX_GPIO14__FUNC_GPIO14>,
++				 <PINMUX_GPIO15__FUNC_GPIO15>;
++			bias-disable;
++		};
++	};
++
++	subpmic_pins: subpmic-pins {
++		pins {
++			pinmux = <PINMUX_GPIO4__FUNC_GPIO4>;
++			bias-disable;
++		};
++	};
++};
++
++/*
++ * The vendor-style spi3/i2c5 nodes (and their inert vendor subtrees) come
++ * from mt6877-xiaomi-ruby-lk-adapt.dtsi; the stock dtbo applied by LK
++ * targets them. Override in place; do not add duplicate nodes in mt6877.dtsi.
++ */
++&i2c5 {
++	compatible = "mediatek,mt6877-i2c", "mediatek,mt8192-i2c";
++	status = "okay";
++	#address-cells = <1>;
++	#size-cells = <0>;
++	interrupts = <GIC_SPI 149 IRQ_TYPE_LEVEL_HIGH>;
++	clocks = <&imp_iic_wrap_s CLK_IMPS_AP_CLOCK_I2C5>,
++		 <&infracfg_ao CLK_IFRAO_APDMA>;
++	clock-names = "main", "dma";
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c5_pins>;
++
++	mt6360: pmic@34 {
++		compatible = "mediatek,mt6360";
++		reg = <0x34>;
++		interrupt-parent = <&pio>;
++		interrupts = <4 IRQ_TYPE_EDGE_FALLING>;
++		interrupt-names = "IRQB";
++		interrupt-controller;
++		#interrupt-cells = <1>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&subpmic_pins>;
++
++		regulator {
++			compatible = "mediatek,mt6360-regulator";
++
++			mt6360_ldo2: ldo2 {
++				regulator-name = "mt6360,ldo2";
++				regulator-min-microvolt = <3300000>;
++				regulator-max-microvolt = <3300000>;
++				regulator-always-on;
++				regulator-boot-on;
++			};
++
++			mt6360_ldo3: ldo3 {
++				regulator-name = "mt6360,ldo3";
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
++				regulator-always-on;
++				regulator-boot-on;
++			};
++		};
++	};
++};
++
++&spi3 {
++	status = "okay";
++	#address-cells = <1>;
++	#size-cells = <0>;
++	interrupts = <GIC_SPI 206 IRQ_TYPE_LEVEL_HIGH>;
++	clocks = <&topckgen CLK_TOP_MAINPLL_D5_D4>,
++		 <&topckgen CLK_TOP_SPI_SEL>,
++		 <&infracfg_ao CLK_IFRAO_SPI3>;
++	clock-names = "parent-clk", "sel-clk", "spi-clk";
++	pinctrl-names = "default";
++	pinctrl-0 = <&spi3_pins>;
++
++	touchscreen@0 {
++		compatible = "goodix,gt9916";
++		reg = <0>;
++		interrupt-parent = <&pio>;
++		interrupts = <14 IRQ_TYPE_EDGE_FALLING>;
++		reset-gpios = <&pio 15 GPIO_ACTIVE_LOW>;
++		avdd-supply = <&mt6360_ldo2>;
++		vddio-supply = <&touch_iovdd_reg>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&touch_pins>;
++		spi-max-frequency = <5000000>;
++		touchscreen-size-x = <1080>;
++		touchscreen-size-y = <2400>;
++	};
++};
+-- 
+2.53.0
+

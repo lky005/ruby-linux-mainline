@@ -1,0 +1,141 @@
+From 104e8c81059cccd393cff2552cd944f6114aaa4e Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 16:22:09 +0800
+Subject: [PATCH 2/4] ufs: mediatek: fix probe PM leak and add MT6877 quirks
+
+Defer enabling PHY runtime PM until ufshcd_pltfrm_init() succeeds so a deferred probe does not leave the PHY runtime-PM-enabled and trigger an unbalanced enable warning on retry. For MT6877, keep auto-hibern8 off and VCC always-on, skip PA_TXHSADAPTTYPE programming as the vendor driver does, and skip the newer SRAM/DEVICE_PWR_CTRL SMC commands not implemented by the legacy firmware. This fixes the UFS runtime PM resume hang that froze the block layer. Verified with boot-l13-p0-ufs1.img: 10/50/100 runtime suspend/resume+IO cycles pass, no NOP OUT errors, tainted=0.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/ufs/host/ufs-mediatek.c | 42 +++++++++++++++++++++++++++------
+ drivers/ufs/host/ufs-mediatek.h |  3 +++
+ 2 files changed, 38 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/ufs/host/ufs-mediatek.c b/drivers/ufs/host/ufs-mediatek.c
+index ff0a661c1..a26a55015 100644
+--- a/drivers/ufs/host/ufs-mediatek.c
++++ b/drivers/ufs/host/ufs-mediatek.c
+@@ -49,6 +49,7 @@ static const struct ufs_dev_quirk ufs_mtk_dev_fixups[] = {
+ };
+ 
+ static const struct of_device_id ufs_mtk_of_match[] = {
++	{ .compatible = "mediatek,mt6877-ufshci" },
+ 	{ .compatible = "mediatek,mt8183-ufshci" },
+ 	{ .compatible = "mediatek,mt8195-ufshci" },
+ 	{},
+@@ -1250,6 +1251,18 @@ static int ufs_mtk_init(struct ufs_hba *hba)
+ 		goto out;
+ 	}
+ 
++	/*
++	 * MT6877 shares the legacy UFS IP but needs the vendor quirks:
++	 * keep auto-hibern8 off, keep VCC always-on, never program
++	 * PA_TXHSADAPTTYPE, and do not use the newer SRAM/DEVICE_PWR_CTRL
++	 * SMC commands which its firmware does not implement.
++	 */
++	if (of_device_is_compatible(dev->of_node, "mediatek,mt6877-ufshci"))
++		host->caps |= UFS_MTK_CAP_DISABLE_AH8 |
++			      UFS_MTK_CAP_BROKEN_VCC |
++			      UFS_MTK_CAP_SKIP_TXHSADAPT |
++			      UFS_MTK_CAP_NO_LEGACY_PWR_SMC;
++
+ 	/* Initialize host capability */
+ 	ufs_mtk_init_host_caps(hba);
+ 
+@@ -1469,6 +1482,9 @@ static int ufs_mtk_pre_pwr_change(struct ufs_hba *hba,
+ 		return ret;
+ 	}
+ 
++	if (host->caps & UFS_MTK_CAP_SKIP_TXHSADAPT)
++		return ret;
++
+ 	if (dev_req_params->pwr_rx == FAST_MODE ||
+ 	    dev_req_params->pwr_rx == FASTAUTO_MODE) {
+ 		if (host->hw_ver.major >= 3) {
+@@ -1770,8 +1786,12 @@ static void ufs_mtk_vccqx_set_lpm(struct ufs_hba *hba, bool lpm)
+ 
+ static void ufs_mtk_vsx_set_lpm(struct ufs_hba *hba, bool lpm)
+ {
++	struct ufs_mtk_host *host = ufshcd_get_variant(hba);
+ 	struct arm_smccc_res res;
+ 
++	if (host->caps & UFS_MTK_CAP_NO_LEGACY_PWR_SMC)
++		return;
++
+ 	ufs_mtk_device_pwr_ctrl(!lpm,
+ 				(unsigned long)hba->dev_info.wspecversion,
+ 				res);
+@@ -1846,7 +1866,8 @@ static int ufs_mtk_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
+ 	if (ufshcd_is_link_off(hba))
+ 		ufs_mtk_device_reset_ctrl(0, res);
+ 
+-	ufs_mtk_sram_pwr_ctrl(false, res);
++	if (!(host->caps & UFS_MTK_CAP_NO_LEGACY_PWR_SMC))
++		ufs_mtk_sram_pwr_ctrl(false, res);
+ 
+ 	/* Release pm_qos/clk if in scale-up mode during suspend */
+ 	if (ufshcd_is_clkscaling_supported(hba) && (host->clk_scale_up)) {
+@@ -1877,7 +1898,8 @@ static int ufs_mtk_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
+ 	if (hba->ufshcd_state != UFSHCD_STATE_OPERATIONAL)
+ 		ufs_mtk_dev_vreg_set_lpm(hba, false);
+ 
+-	ufs_mtk_sram_pwr_ctrl(true, res);
++	if (!(host->caps & UFS_MTK_CAP_NO_LEGACY_PWR_SMC))
++		ufs_mtk_sram_pwr_ctrl(true, res);
+ 
+ 	err = ufs_mtk_mphy_power_on(hba, true);
+ 	if (err)
+@@ -2427,11 +2449,6 @@ static int ufs_mtk_probe(struct platform_device *pdev)
+ 			goto skip_phy;
+ 		phy_dev = &phy_pdev->dev;
+ 
+-		pm_runtime_set_active(phy_dev);
+-		pm_runtime_enable(phy_dev);
+-		pm_runtime_get_sync(phy_dev);
+-
+-		put_device(phy_dev);
+ 		dev_info(dev, "phys node found\n");
+ 	} else {
+ 		dev_notice(dev, "phys node not found\n");
+@@ -2452,6 +2469,15 @@ static int ufs_mtk_probe(struct platform_device *pdev)
+ 	if (phy_node && phy_dev) {
+ 		host = ufshcd_get_variant(hba);
+ 		host->phy_dev = phy_dev;
++		/*
++		 * Enable the PHY runtime PM only after ufshcd_pltfrm_init()
++		 * succeeded, so a deferred probe cannot leave the PHY device
++		 * runtime-PM-enabled and trigger an unbalanced enable warning
++		 * on the retry.
++		 */
++		pm_runtime_set_active(phy_dev);
++		pm_runtime_enable(phy_dev);
++		pm_runtime_get_sync(phy_dev);
+ 	}
+ 
+ 	/*
+@@ -2462,6 +2488,8 @@ static int ufs_mtk_probe(struct platform_device *pdev)
+ 	ufs_mtk_dev_vreg_set_lpm(hba, false);
+ 
+ out:
++	if (phy_pdev)
++		put_device(&phy_pdev->dev);
+ 	of_node_put(phy_node);
+ 	of_node_put(reset_node);
+ 	return err;
+diff --git a/drivers/ufs/host/ufs-mediatek.h b/drivers/ufs/host/ufs-mediatek.h
+index 73cdc726f..2cb2b741f 100644
+--- a/drivers/ufs/host/ufs-mediatek.h
++++ b/drivers/ufs/host/ufs-mediatek.h
+@@ -139,6 +139,9 @@ enum ufs_mtk_host_caps {
+ 	UFS_MTK_CAP_RTFF_MTCMOS                = 1 << 9,
+ 
+ 	UFS_MTK_CAP_MCQ_BROKEN_RTC             = 1 << 10,
++	/* MT6877 quirks (vendor parity) */
++	UFS_MTK_CAP_SKIP_TXHSADAPT             = 1 << 11,
++	UFS_MTK_CAP_NO_LEGACY_PWR_SMC          = 1 << 12,
+ };
+ 
+ struct ufs_mtk_crypt_cfg {
+-- 
+2.53.0
+

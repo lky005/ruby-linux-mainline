@@ -1,0 +1,62 @@
+From c9f74183b2344b1ac0dd4467dd42313e3487d75a Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:18:24 +0800
+Subject: [PATCH 4/7] iommu/mediatek: add MT6877 MM IOMMU support
+
+Add support for the MT6877 multimedia IOMMU (M4U_MT6877). The hardware
+has one bank and uses the MT8192 multi-domain IOVA layout: display
+ports live in the 0-4G region, video in 4G-8G, camera/MDP in 8G-12G
+and the CCU windows above 0x240000000.
+
+The block needs its clock (CLK_MM_SMI_IOMMU, "bclk") enabled before
+hardware initialization, so describe it with HAS_BCLK like MT8192.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/iommu/mtk_iommu.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/drivers/iommu/mtk_iommu.c b/drivers/iommu/mtk_iommu.c
+index b52e16b06..0f3a179c9 100644
+--- a/drivers/iommu/mtk_iommu.c
++++ b/drivers/iommu/mtk_iommu.c
+@@ -169,6 +169,7 @@ enum mtk_iommu_plat {
+ 	M4U_MT2712,
+ 	M4U_MT6779,
+ 	M4U_MT6795,
++	M4U_MT6877,
+ 	M4U_MT8167,
+ 	M4U_MT8173,
+ 	M4U_MT8183,
+@@ -1613,6 +1614,20 @@ static const unsigned int mt8192_larb_region_msk[MT8192_MULTI_REGION_NR_MAX][MTK
+ 	[5] = {[14] = BIT(4) | BIT(5)},		/* larb14 port4/5 */
+ };
+ 
++static const struct mtk_iommu_plat_data mt6877_data = {
++	.m4u_plat       = M4U_MT6877,
++	.flags          = HAS_BCLK | HAS_SUB_COMM_2BITS | OUT_ORDER_WR_EN |
++			  WR_THROT_EN | IOVA_34_EN | MTK_IOMMU_TYPE_MM,
++	.inv_sel_reg    = REG_MMU_INV_SEL_GEN2,
++	.banks_num      = 1,
++	.banks_enable   = {true},
++	.iova_region    = mt8192_multi_dom,
++	.iova_region_nr = ARRAY_SIZE(mt8192_multi_dom),
++	.iova_region_larb_msk = mt8192_larb_region_msk,
++	.larbid_remap   = {{0}, {1}, {4, 5}, {7}, {2}, {9, 11, 19, 20},
++			   {0, 14, 16}, {0, 13, 18, 17}},
++};
++
+ static const struct mtk_iommu_plat_data mt6893_data = {
+ 	.m4u_plat     = M4U_MT8192,
+ 	.flags        = HAS_BCLK | OUT_ORDER_WR_EN | HAS_SUB_COMM_2BITS |
+@@ -1903,6 +1918,7 @@ static const struct of_device_id mtk_iommu_of_ids[] = {
+ 	{ .compatible = "mediatek,mt2712-m4u", .data = &mt2712_data},
+ 	{ .compatible = "mediatek,mt6779-m4u", .data = &mt6779_data},
+ 	{ .compatible = "mediatek,mt6795-m4u", .data = &mt6795_data},
++	{ .compatible = "mediatek,mt6877-iommu-mm", .data = &mt6877_data},
+ 	{ .compatible = "mediatek,mt6893-iommu-mm", .data = &mt6893_data},
+ 	{ .compatible = "mediatek,mt8167-m4u", .data = &mt8167_data},
+ 	{ .compatible = "mediatek,mt8173-m4u", .data = &mt8173_data},
+-- 
+2.53.0
+

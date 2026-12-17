@@ -1,0 +1,71 @@
+From 29db09f8f36dc239f9aaf982da0ba41cefbad861 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 09:05:28 +0800
+Subject: [PATCH 5/5] dt-bindings: gpu: mali-bifrost: add MT6877
+
+MT6877 carries a Mali-G68 MC4 (Valhall JM) with six GPU power domains:
+MFG0/1 plus four shader cores.  Document the compatible and the domain
+names so the board DTS validates.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ .../bindings/gpu/arm,mali-bifrost.yaml        | 26 +++++++++++++++++--
+ 1 file changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml b/Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml
+index 9db9f84ad..cb1c3f577 100644
+--- a/Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml
++++ b/Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml
+@@ -43,6 +43,7 @@ properties:
+       - items:
+           - enum:
+               - allwinner,sun55i-a523-mali
++              - mediatek,mt6877-mali
+               - mediatek,mt8188-mali
+               - mediatek,mt8192-mali
+               - mediatek,mt8370-mali
+@@ -81,11 +82,11 @@ properties:
+ 
+   power-domains:
+     minItems: 1
+-    maxItems: 5
++    maxItems: 6
+ 
+   power-domain-names:
+     minItems: 2
+-    maxItems: 5
++    maxItems: 6
+ 
+   resets:
+     minItems: 1
+@@ -264,6 +265,27 @@ allOf:
+       required:
+         - power-domains
+         - power-domain-names
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: mediatek,mt6877-mali
++    then:
++      properties:
++        power-domains:
++          minItems: 6
++          maxItems: 6
++        power-domain-names:
++          items:
++            - const: mfg0
++            - const: mfg1
++            - const: core0
++            - const: core1
++            - const: core2
++            - const: core3
++      required:
++        - power-domains
++        - power-domain-names
+   - if:
+       properties:
+         compatible:
+-- 
+2.53.0
+

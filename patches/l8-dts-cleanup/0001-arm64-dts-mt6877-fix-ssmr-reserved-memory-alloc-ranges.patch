@@ -1,0 +1,32 @@
+From dc472c33faff742dff762a10b83bfd78fd6a5bff Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 09:05:27 +0800
+Subject: [PATCH 1/5] arm64: dts: mt6877: fix ssmr reserved-memory alloc-ranges
+ typo
+
+The ssmr-reserved-cma_memory node uses "alloc-range", which is not a
+valid reserved-memory property.  The kernel ignores it and the pool is
+placed without the intended constraints.  Use "alloc-ranges" as defined
+by the reserved-memory binding.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+index 596aaaeb0..96ed78622 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+@@ -21,7 +21,7 @@ ssmr-reserved-cma_memory {
+ 			reusable;
+ 			size = <0x00 0x10000000>;
+ 			alignment = <0x00 0x1000000>;
+-			alloc-range = <0x00 0xc0000000 0x00 0x10000000>;
++			alloc-ranges = <0x00 0xc0000000 0x00 0x10000000>;
+ 		};
+ 		reserve-memory-sspm_share {
+ 			compatible = "mediatek,reserve-memory-sspm_share";
+-- 
+2.53.0
+

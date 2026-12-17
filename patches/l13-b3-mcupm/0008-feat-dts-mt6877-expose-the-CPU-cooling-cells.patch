@@ -1,0 +1,87 @@
+From ac16d1b679f00aca589653e49cbae2f9f0380867 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 07:30:07 +0800
+Subject: [PATCH 8/9] feat(dts): mt6877: expose the CPU cooling cells
+
+Add #cooling-cells = <2> to the eight CPU nodes so
+of_cpufreq_cooling_register() creates the cpufreq-cpu0 and cpufreq-cpu6
+cooling devices.  No trip point or threshold is added here; the thermal
+policy still needs an approved trip/cooling-map.
+
+Verified on boot-l13-b4c: cooling_device1/2 report cpufreq-cpu0/cpu6
+with max_state=15, tainted=0.
+---
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index 00e7b22f6..e897dbb4d 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -90,6 +90,7 @@ cpu0: cpu@0 {
+ 			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
+ 			dynamic-power-coefficient = <85>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu1: cpu@100 {
+@@ -103,6 +104,7 @@ cpu1: cpu@100 {
+ 			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
+ 			dynamic-power-coefficient = <85>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu2: cpu@200 {
+@@ -116,6 +118,7 @@ cpu2: cpu@200 {
+ 			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
+ 			dynamic-power-coefficient = <85>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu3: cpu@300 {
+@@ -129,6 +132,7 @@ cpu3: cpu@300 {
+ 			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
+ 			dynamic-power-coefficient = <85>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu4: cpu@400 {
+@@ -142,6 +146,7 @@ cpu4: cpu@400 {
+ 			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
+ 			dynamic-power-coefficient = <85>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu5: cpu@500 {
+@@ -155,6 +160,7 @@ cpu5: cpu@500 {
+ 			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
+ 			dynamic-power-coefficient = <85>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu6: cpu@600 {
+@@ -168,6 +174,7 @@ cpu6: cpu@600 {
+ 			proc-supply = <&vproc_l_stub>;
+ 			capacity-dmips-mhz = <1024>;
+ 			dynamic-power-coefficient = <275>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu7: cpu@700 {
+@@ -181,6 +188,7 @@ cpu7: cpu@700 {
+ 			proc-supply = <&vproc_l_stub>;
+ 			capacity-dmips-mhz = <1024>;
+ 			dynamic-power-coefficient = <275>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu-map {
+-- 
+2.53.0
+

@@ -1,0 +1,195 @@
+From 34341717dd69c3147725897e003c4f934537224b Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 20:09:44 +0800
+Subject: [PATCH 7/8] misc: mediatek: connectivity: defer reg_notify apply out
+ of rtnl
+
+cfg80211's reg_todo() holds rtnl_lock() while calling the driver
+reg_notifier, and wiphy_apply_custom_regulatory() takes rtnl_lock()
+itself.  With the mainline regulatory.db loaded, iw reg set CN reaches
+mtk_reg_notify() and self-deadlocks on rtnl, freezing netdev operations
+and usb0/SSH until the system reboots.
+
+Move the wiphy update and firmware domain command into a helper and run
+it from a workqueue whenever rtnl is already locked.  The driver-initiated
+call without rtnl still applies inline.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ .../wlan_drv_gen4m/os/linux/gl_cfg80211.c     | 151 +++++++++++-------
+ 1 file changed, 90 insertions(+), 61 deletions(-)
+
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_cfg80211.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_cfg80211.c
+index c2fdd16f1..d7c4aa03a 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_cfg80211.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_cfg80211.c
+@@ -5950,6 +5950,93 @@ mtk_apply_custom_regulatory(IN struct wiphy *pWiphy,
+ 	wiphy_apply_custom_regulatory(pWiphy, pRegdom);
+ }
+ 
++
++/*
++ * cfg80211's reg_todo() holds rtnl_lock() while invoking the driver's
++ * reg_notifier.  wiphy_apply_custom_regulatory() takes rtnl_lock() itself,
++ * so the wiphy update and the firmware command cannot run directly from
++ * mtk_reg_notify() in that context.  Defer them to a workqueue.
++ */
++static void mtk_reg_notify_apply(void)
++{
++	struct GLUE_INFO *prGlueInfo;
++	struct ADAPTER *prAdapter;
++	struct wiphy *pWiphy = wlanGetWiphy();
++	const struct ieee80211_regdomain *pRegdom;
++	u32 country_code;
++	char alpha2[4];
++
++	if (!pWiphy)
++		return;
++
++	DBGLOG(RLM, INFO, "g_mtk_regd_control.alpha2 = 0x%x\n",
++	       rlmDomainGetCountryCode());
++
++	/*
++	 * Check if using customized regulatory rule
++	 */
++	if (rlmDomainIsUsingLocalRegDomainDataBase()) {
++		country_code = rlmDomainGetCountryCode();
++		alpha2[0] = country_code & 0xFF;
++		alpha2[1] = (country_code >> 8) & 0xFF;
++		alpha2[2] = (country_code >> 16) & 0xFF;
++		alpha2[3] = (country_code >> 24) & 0xFF;
++
++		pRegdom = rlmDomainSearchRegdomainFromLocalDataBase(alpha2);
++		if (!pRegdom) {
++			DBGLOG(RLM, ERROR,
++			       "%s(): Error, Cannot find the correct RegDomain. country = %u\n",
++			       __func__, rlmDomainGetCountryCode());
++
++			rlmDomainAssert(0);
++			return;
++		}
++
++		mtk_apply_custom_regulatory(pWiphy, pRegdom);
++	}
++
++	/*
++	 * Parsing channels
++	 */
++	rlmDomainParsingChannel(pWiphy); /*real regd update*/
++
++	/*
++	 * Check if firmawre support single sku.
++	 * no need to send information to FW due to FW is not supported.
++	 */
++	if (!regd_is_single_sku_en())
++		return;
++
++	/*
++	 * Always use the wlan GlueInfo as parameter.
++	 */
++	prGlueInfo = rlmDomainGetGlueInfo();
++	if (!prGlueInfo) {
++		DBGLOG(RLM, ERROR, "prGlueInfo is NULL!\n");
++		return; /*interface is not up yet.*/
++	}
++
++	prAdapter = prGlueInfo->prAdapter;
++	if (!prAdapter) {
++		DBGLOG(RLM, ERROR, "prAdapter is NULL!\n");
++		return; /*interface is not up yet.*/
++	}
++
++	/*
++	 * Send commands to firmware
++	 */
++	prAdapter->rWifiVar.u2CountryCode =
++		(uint16_t)rlmDomainGetCountryCode();
++	rlmDomainSendCmd(prAdapter);
++}
++
++static void mtk_reg_notify_work(struct work_struct *work)
++{
++	mtk_reg_notify_apply();
++}
++
++static DECLARE_WORK(mtk_reg_notify_wq, mtk_reg_notify_work);
++
+ void
+ mtk_reg_notify(IN struct wiphy *pWiphy,
+ 	       IN struct regulatory_request *pRequest)
+@@ -6085,69 +6172,11 @@ mtk_reg_notify(IN struct wiphy *pWiphy,
+ 
+ 
+ DOMAIN_SEND_CMD:
+-	DBGLOG(RLM, INFO, "g_mtk_regd_control.alpha2 = 0x%x\n",
+-	       rlmDomainGetCountryCode());
+-
+-	/*
+-	 * Check if using customized regulatory rule
+-	 */
+-	if (rlmDomainIsUsingLocalRegDomainDataBase()) {
+-		const struct ieee80211_regdomain *pRegdom;
+-		u32 country_code = rlmDomainGetCountryCode();
+-		char alpha2[4];
+-
+-		/*fetch regulatory rules from local data base*/
+-		alpha2[0] = country_code & 0xFF;
+-		alpha2[1] = (country_code >> 8) & 0xFF;
+-		alpha2[2] = (country_code >> 16) & 0xFF;
+-		alpha2[3] = (country_code >> 24) & 0xFF;
+-
+-		pRegdom = rlmDomainSearchRegdomainFromLocalDataBase(alpha2);
+-		if (!pRegdom) {
+-			DBGLOG(RLM, ERROR,
+-			       "%s(): Error, Cannot find the correct RegDomain. country = %u\n",
+-			       __func__, rlmDomainGetCountryCode());
+-
+-			rlmDomainAssert(0);
+-			return;
+-		}
+-
+-		mtk_apply_custom_regulatory(pWiphy, pRegdom);
+-	}
+-
+-	/*
+-	 * Parsing channels
+-	 */
+-	rlmDomainParsingChannel(pWiphy); /*real regd update*/
+-
+-	/*
+-	 * Check if firmawre support single sku.
+-	 * no need to send information to FW due to FW is not supported.
+-	 */
+-	if (!regd_is_single_sku_en())
++	if (rtnl_is_locked()) {
++		schedule_work(&mtk_reg_notify_wq);
+ 		return;
+-
+-	/*
+-	 * Always use the wlan GlueInfo as parameter.
+-	 */
+-	prGlueInfo = rlmDomainGetGlueInfo();
+-	if (!prGlueInfo) {
+-		DBGLOG(RLM, ERROR, "prGlueInfo is NULL!\n");
+-		return; /*interface is not up yet.*/
+-	}
+-
+-	prAdapter = prGlueInfo->prAdapter;
+-	if (!prAdapter) {
+-		DBGLOG(RLM, ERROR, "prAdapter is NULL!\n");
+-		return; /*interface is not up yet.*/
+ 	}
+-
+-	/*
+-	 * Send commands to firmware
+-	 */
+-	prAdapter->rWifiVar.u2CountryCode =
+-		(uint16_t)rlmDomainGetCountryCode();
+-	rlmDomainSendCmd(prAdapter);
++	mtk_reg_notify_apply();
+ }
+ 
+ void
+-- 
+2.53.0
+

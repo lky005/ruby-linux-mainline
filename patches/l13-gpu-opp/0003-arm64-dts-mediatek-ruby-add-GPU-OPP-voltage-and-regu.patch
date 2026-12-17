@@ -1,0 +1,117 @@
+From aefe478863ff1fc7adcb599c61a92f9013d59567 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 19:38:57 +0800
+Subject: [PATCH 3/4] arm64: dts: mediatek: ruby: add GPU OPP voltage and
+ regulator coupling
+
+Wire vproc2 (mali-supply) and the coupled vsram_md rail with ramp-delay and spread constraints, add static sign-off OPP voltages as the fallback, and enable the EEMGPU calibration node.
+
+Safety-Review: docs/en/safety.md
+---
+ .../mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi |  4 +--
+ .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  | 31 +++++++++++++++++++
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi      | 11 +++++++
+ 3 files changed, 44 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+index fbd702b45..3d466e9a9 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+@@ -1184,7 +1184,7 @@ buck_vs2 {
+ 				buck_vpa {
+ 					regulator-name = "buck_vpa";
+ 				};
+-				buck_vproc2 {
++				mt6359_vproc2: buck_vproc2 {
+ 					regulator-name = "buck_vproc2";
+ 					regulator-always-on;
+ 					regulator-boot-on;
+@@ -1302,7 +1302,7 @@ ldo_vrf18 {
+ 					regulator-always-on;
+ 					regulator-boot-on;
+ 				};
+-				ldo_vsram_md {
++				mt6359_vsram_md: ldo_vsram_md {
+ 					regulator-name = "ldo_vsram_md";
+ 					regulator-always-on;
+ 					regulator-boot-on;
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index f0d8dd2cf..01af0f90d 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -725,3 +725,34 @@ &i2c11 {
+ 	pinctrl-names = "default";
+ 	pinctrl-0 = <&i2c11_pins>;
+ };
++
++/*
++ * L13 GPU OPP voltage: vproc2 (vgpu) drives the GPU OPP voltage, vsram_md
++ * (GPU SRAM) follows it through the coupled-regulator constraint.  The
++ * static OPP voltages are the vendor sign-off fallback; the MT6877 EEMGPU
++ * driver measures the per-chip voltage table at boot and adjusts them.
++ */
++&mt6359_vproc2 {
++	regulator-min-microvolt = <550000>;
++	regulator-max-microvolt = <800000>;
++	/* Vendor worst-case GPU DVS settling: >= ~3-5 mV/us. */
++	regulator-ramp-delay = <3000>;
++	regulator-coupled-with = <&mt6359_vsram_md>;
++	regulator-coupled-max-spread = <200000>;
++};
++
++&mt6359_vsram_md {
++	regulator-min-microvolt = <750000>;
++	regulator-max-microvolt = <800000>;
++	regulator-ramp-delay = <3000>;
++	regulator-coupled-with = <&mt6359_vproc2>;
++	regulator-coupled-max-spread = <200000>;
++};
++
++&gpu {
++	mali-supply = <&mt6359_vproc2>;
++};
++
++&eemgpu {
++	status = "okay";
++};
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index db50d8266..2b2496eab 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -347,6 +347,13 @@ lvts_ap: thermal-sensor@1100b000 {
+ 			status = "disabled";
+ 		};
+ 
++		eemgpu: eemgpu@1100bc00 {
++			compatible = "mediatek,mt6877-eemgpu";
++			reg = <0 0x1100bc00 0 0x400>;
++			clocks = <&infracfg_ao CLK_IFRAO_THERM>;
++			status = "disabled";
++		};
++
+ 		gce: mailbox@10228000 {
+ 			compatible = "mediatek,mt6877-gce";
+ 			reg = <0 0x10228000 0 0x4000>;
+@@ -432,15 +439,19 @@ gpu_opp_table: opp-table-gpu {
+ 
+ 			opp-385000000 {
+ 				opp-hz = /bits/ 64 <385000000>;
++				opp-microvolt = <550000>;
+ 			};
+ 			opp-670000000 {
+ 				opp-hz = /bits/ 64 <670000000>;
++				opp-microvolt = <650000>;
+ 			};
+ 			opp-890000000 {
+ 				opp-hz = /bits/ 64 <890000000>;
++				opp-microvolt = <750000>;
+ 			};
+ 			opp-950000000 {
+ 				opp-hz = /bits/ 64 <950000000>;
++				opp-microvolt = <781250>;
+ 			};
+ 		};
+ 
+-- 
+2.53.0
+

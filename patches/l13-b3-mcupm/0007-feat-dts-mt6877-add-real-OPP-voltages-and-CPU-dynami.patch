@@ -1,0 +1,168 @@
+From 3efde2fac6f7e204cbfb3adb1c297580fcea59bb Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 07:25:29 +0800
+Subject: [PATCH 7/9] feat(dts): mt6877: add real OPP voltages and CPU dynamic
+ power coefficients
+
+- fill cluster0/cluster1 opp-microvolt from the L/B-table PMIC codes
+  (6.25 mV steps) instead of the 1 V placeholders
+- add dynamic-power-coefficient 85/275 to the A55/A78 nodes so
+  cpufreq_register_em_with_opp() creates the CPU perf domains
+
+Verified with boot-l13-b4b: "cpu cpu0/cpu6: EM: created perf domain",
+both cpufreq policies still scale, tainted=0.
+---
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi | 74 ++++++++++++++----------
+ 1 file changed, 42 insertions(+), 32 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index d19eba908..00e7b22f6 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -28,22 +28,23 @@ cluster0_opp: opp-table-cluster0 {
+ 		compatible = "operating-points-v2";
+ 		opp-shared;
+ 
+-		opp-500000000   { opp-hz = /bits/ 64 <500000000>;   opp-microvolt = <1000000>; };
+-		opp-650000000   { opp-hz = /bits/ 64 <650000000>;   opp-microvolt = <1000000>; };
+-		opp-740000000   { opp-hz = /bits/ 64 <740000000>;   opp-microvolt = <1000000>; };
+-		opp-900000000   { opp-hz = /bits/ 64 <900000000>;   opp-microvolt = <1000000>; };
+-		opp-980000000   { opp-hz = /bits/ 64 <980000000>;   opp-microvolt = <1000000>; };
+-		opp-1053000000  { opp-hz = /bits/ 64 <1053000000>;  opp-microvolt = <1000000>; };
+-		opp-1150000000  { opp-hz = /bits/ 64 <1150000000>;  opp-microvolt = <1000000>; };
+-		opp-1260000000  { opp-hz = /bits/ 64 <1260000000>;  opp-microvolt = <1000000>; };
+-		opp-1310000000  { opp-hz = /bits/ 64 <1310000000>;  opp-microvolt = <1000000>; };
+-		opp-1407000000  { opp-hz = /bits/ 64 <1407000000>;  opp-microvolt = <1000000>; };
+-		opp-1503000000  { opp-hz = /bits/ 64 <1503000000>;  opp-microvolt = <1000000>; };
+-		opp-1600000000  { opp-hz = /bits/ 64 <1600000000>;  opp-microvolt = <1000000>; };
+-		opp-1703000000  { opp-hz = /bits/ 64 <1703000000>;  opp-microvolt = <1000000>; };
+-		opp-1800000000  { opp-hz = /bits/ 64 <1800000000>;  opp-microvolt = <1000000>; };
+-		opp-1903000000  { opp-hz = /bits/ 64 <1903000000>;  opp-microvolt = <1000000>; };
+-		opp-2000000000  { opp-hz = /bits/ 64 <2000000000>;  opp-microvolt = <1000000>; };
++		/* L-table PMIC codes x 6.25 mV, for the Energy Model only. */
++		opp-500000000   { opp-hz = /bits/ 64 <500000000>;   opp-microvolt = <550000>; };
++		opp-650000000   { opp-hz = /bits/ 64 <650000000>;   opp-microvolt = <550000>; };
++		opp-740000000   { opp-hz = /bits/ 64 <740000000>;   opp-microvolt = <568750>; };
++		opp-900000000   { opp-hz = /bits/ 64 <900000000>;   opp-microvolt = <593750>; };
++		opp-980000000   { opp-hz = /bits/ 64 <980000000>;   opp-microvolt = <606250>; };
++		opp-1053000000  { opp-hz = /bits/ 64 <1053000000>;  opp-microvolt = <618750>; };
++		opp-1150000000  { opp-hz = /bits/ 64 <1150000000>;  opp-microvolt = <631250>; };
++		opp-1260000000  { opp-hz = /bits/ 64 <1260000000>;  opp-microvolt = <650000>; };
++		opp-1310000000  { opp-hz = /bits/ 64 <1310000000>;  opp-microvolt = <656250>; };
++		opp-1407000000  { opp-hz = /bits/ 64 <1407000000>;  opp-microvolt = <675000>; };
++		opp-1503000000  { opp-hz = /bits/ 64 <1503000000>;  opp-microvolt = <687500>; };
++		opp-1600000000  { opp-hz = /bits/ 64 <1600000000>;  opp-microvolt = <700000>; };
++		opp-1703000000  { opp-hz = /bits/ 64 <1703000000>;  opp-microvolt = <725000>; };
++		opp-1800000000  { opp-hz = /bits/ 64 <1800000000>;  opp-microvolt = <750000>; };
++		opp-1903000000  { opp-hz = /bits/ 64 <1903000000>;  opp-microvolt = <775000>; };
++		opp-2000000000  { opp-hz = /bits/ 64 <2000000000>;  opp-microvolt = <793750>; };
+ 	};
+ 
+ 	/*
+@@ -55,22 +56,23 @@ cluster1_opp: opp-table-cluster1 {
+ 		compatible = "operating-points-v2";
+ 		opp-shared;
+ 
+-		opp-650000000   { opp-hz = /bits/ 64 <650000000>;   opp-microvolt = <1000000>; };
+-		opp-740000000   { opp-hz = /bits/ 64 <740000000>;   opp-microvolt = <1000000>; };
+-		opp-910000000   { opp-hz = /bits/ 64 <910000000>;   opp-microvolt = <1000000>; };
+-		opp-1040000000  { opp-hz = /bits/ 64 <1040000000>;  opp-microvolt = <1000000>; };
+-		opp-1140000000  { opp-hz = /bits/ 64 <1140000000>;  opp-microvolt = <1000000>; };
+-		opp-1300000000  { opp-hz = /bits/ 64 <1300000000>;  opp-microvolt = <1000000>; };
+-		opp-1430000000  { opp-hz = /bits/ 64 <1430000000>;  opp-microvolt = <1000000>; };
+-		opp-1540000000  { opp-hz = /bits/ 64 <1540000000>;  opp-microvolt = <1000000>; };
+-		opp-1660000000  { opp-hz = /bits/ 64 <1660000000>;  opp-microvolt = <1000000>; };
+-		opp-1800000000  { opp-hz = /bits/ 64 <1800000000>;  opp-microvolt = <1000000>; };
+-		opp-1900000000  { opp-hz = /bits/ 64 <1900000000>;  opp-microvolt = <1000000>; };
+-		opp-2000000000  { opp-hz = /bits/ 64 <2000000000>;  opp-microvolt = <1000000>; };
+-		opp-2150000000  { opp-hz = /bits/ 64 <2150000000>;  opp-microvolt = <1000000>; };
+-		opp-2275000000  { opp-hz = /bits/ 64 <2275000000>;  opp-microvolt = <1000000>; };
+-		opp-2400000000  { opp-hz = /bits/ 64 <2400000000>;  opp-microvolt = <1000000>; };
+-		opp-2600000000  { opp-hz = /bits/ 64 <2600000000>;  opp-microvolt = <1000000>; };
++		/* B-table PMIC codes x 6.25 mV, for the Energy Model only. */
++		opp-650000000   { opp-hz = /bits/ 64 <650000000>;   opp-microvolt = <550000>; };
++		opp-740000000   { opp-hz = /bits/ 64 <740000000>;   opp-microvolt = <562500>; };
++		opp-910000000   { opp-hz = /bits/ 64 <910000000>;   opp-microvolt = <587500>; };
++		opp-1040000000  { opp-hz = /bits/ 64 <1040000000>;  opp-microvolt = <606250>; };
++		opp-1140000000  { opp-hz = /bits/ 64 <1140000000>;  opp-microvolt = <618750>; };
++		opp-1300000000  { opp-hz = /bits/ 64 <1300000000>;  opp-microvolt = <643750>; };
++		opp-1430000000  { opp-hz = /bits/ 64 <1430000000>;  opp-microvolt = <656250>; };
++		opp-1540000000  { opp-hz = /bits/ 64 <1540000000>;  opp-microvolt = <675000>; };
++		opp-1660000000  { opp-hz = /bits/ 64 <1660000000>;  opp-microvolt = <687500>; };
++		opp-1800000000  { opp-hz = /bits/ 64 <1800000000>;  opp-microvolt = <718750>; };
++		opp-1900000000  { opp-hz = /bits/ 64 <1900000000>;  opp-microvolt = <743750>; };
++		opp-2000000000  { opp-hz = /bits/ 64 <2000000000>;  opp-microvolt = <762500>; };
++		opp-2150000000  { opp-hz = /bits/ 64 <2150000000>;  opp-microvolt = <793750>; };
++		opp-2275000000  { opp-hz = /bits/ 64 <2275000000>;  opp-microvolt = <818750>; };
++		opp-2400000000  { opp-hz = /bits/ 64 <2400000000>;  opp-microvolt = <850000>; };
++		opp-2600000000  { opp-hz = /bits/ 64 <2600000000>;  opp-microvolt = <887500>; };
+ 	};
+ 
+ 	cpus {
+@@ -87,6 +89,7 @@ cpu0: cpu@0 {
+ 			operating-points-v2 = <&cluster0_opp>;
+ 			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
++			dynamic-power-coefficient = <85>;
+ 		};
+ 
+ 		cpu1: cpu@100 {
+@@ -99,6 +102,7 @@ cpu1: cpu@100 {
+ 			operating-points-v2 = <&cluster0_opp>;
+ 			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
++			dynamic-power-coefficient = <85>;
+ 		};
+ 
+ 		cpu2: cpu@200 {
+@@ -111,6 +115,7 @@ cpu2: cpu@200 {
+ 			operating-points-v2 = <&cluster0_opp>;
+ 			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
++			dynamic-power-coefficient = <85>;
+ 		};
+ 
+ 		cpu3: cpu@300 {
+@@ -123,6 +128,7 @@ cpu3: cpu@300 {
+ 			operating-points-v2 = <&cluster0_opp>;
+ 			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
++			dynamic-power-coefficient = <85>;
+ 		};
+ 
+ 		cpu4: cpu@400 {
+@@ -135,6 +141,7 @@ cpu4: cpu@400 {
+ 			operating-points-v2 = <&cluster0_opp>;
+ 			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
++			dynamic-power-coefficient = <85>;
+ 		};
+ 
+ 		cpu5: cpu@500 {
+@@ -147,6 +154,7 @@ cpu5: cpu@500 {
+ 			operating-points-v2 = <&cluster0_opp>;
+ 			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
++			dynamic-power-coefficient = <85>;
+ 		};
+ 
+ 		cpu6: cpu@600 {
+@@ -159,6 +167,7 @@ cpu6: cpu@600 {
+ 			operating-points-v2 = <&cluster1_opp>;
+ 			proc-supply = <&vproc_l_stub>;
+ 			capacity-dmips-mhz = <1024>;
++			dynamic-power-coefficient = <275>;
+ 		};
+ 
+ 		cpu7: cpu@700 {
+@@ -171,6 +180,7 @@ cpu7: cpu@700 {
+ 			operating-points-v2 = <&cluster1_opp>;
+ 			proc-supply = <&vproc_l_stub>;
+ 			capacity-dmips-mhz = <1024>;
++			dynamic-power-coefficient = <275>;
+ 		};
+ 
+ 		cpu-map {
+-- 
+2.53.0
+

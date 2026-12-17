@@ -1,0 +1,189 @@
+From 95bab5463b2765bf135019b11a63975a479ebc36 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 06:34:54 +0800
+Subject: [PATCH] drm/mediatek: mt6877: vendor-order stream start to fix boot
+ garble (bring-up)
+
+The 7.3 atomic helpers enable the CRTC before the bridge chain, so
+RDMA/DSC start producing while mtk_dsi later resets its engine and
+discards FIFO bytes mid-slice. The video then starts with a DSC stream
+that is not slice-aligned and the panel latches structured noise; the
+phase is boot-timing dependent, so roughly half of the boots garbled
+while the bootloader logo was always fine.
+
+Match the vendor order instead: DSI outputs defer the DDP start
+(configure only) in mtk_crtc, mtk_dsi resets the engine and re-latches
+the VM/timing programming while nothing produces, starts the video,
+then starts the RDMA/DSC source. The FIFO keeps byte order from the
+source start, so the stream stays aligned.
+
+Also align with the vendor shadow handling (mt6877 DSI bypass shadow,
+DSC bypass/force-commit and UFOE_SEL restore) and keep the DSI clock
+lane in LP until the video start.
+
+Bring-up only: the cross-layer mtk_crtc_stream_start() call from the DSI
+bridge and the reset/re-latch in atomic_enable must be replaced by a
+trigger/SOF-synchronized pipeline start before this can go upstream.
+
+Verified on ruby: 6/6 boots (flash, sysrq x5) render correctly after
+the fix; DCS id/status and DRM state unchanged.
+---
+ drivers/gpu/drm/mediatek/mtk_crtc.c     | 25 ++++++++++++++++++++++++-
+ drivers/gpu/drm/mediatek/mtk_ddp_comp.c | 10 ++++++++++
+ drivers/gpu/drm/mediatek/mtk_drm_drv.h  |  2 ++
+ drivers/gpu/drm/mediatek/mtk_dsi.c      | 19 +++++++++++++++++--
+ 4 files changed, 53 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_crtc.c b/drivers/gpu/drm/mediatek/mtk_crtc.c
+index 97e3ff412..4a2ce53aa 100644
+--- a/drivers/gpu/drm/mediatek/mtk_crtc.c
++++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
+@@ -348,6 +348,8 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
+ 	unsigned int width, height, vrefresh, bpc = MTK_MAX_BPC;
+ 	int ret;
+ 	int i;
++	/* L7.7: DSI outputs defer the DDP start until the DSI video start. */
++	bool defer_start = false;
+ 
+ 	if (WARN_ON(!crtc->state))
+ 		return -EINVAL;
+@@ -367,6 +369,8 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
+ 			if (connector->display_info.bpc != 0 &&
+ 			    bpc > connector->display_info.bpc)
+ 				bpc = connector->display_info.bpc;
++			if (encoder->encoder_type == DRM_MODE_ENCODER_DSI)
++				defer_start = true;
+ 		}
+ 		drm_connector_list_iter_end(&conn_iter);
+ 	}
+@@ -410,7 +414,8 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
+ 			mtk_ddp_comp_bgclr_in_on(comp);
+ 
+ 		mtk_ddp_comp_config(comp, width, height, vrefresh, bpc, NULL);
+-		mtk_ddp_comp_start(comp);
++		if (!defer_start)
++			mtk_ddp_comp_start(comp);
+ 	}
+ 
+ 	/* Initially configure all planes */
+@@ -439,6 +444,24 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
+ 	return ret;
+ }
+ 
++/*
++ * Start the display byte-stream source (RDMA/DSC) for DSI outputs.  See
++ * mtk_crtc_ddp_hw_init(): the start is deferred until mtk_dsi has reset
++ * its engine and re-latched the video timing, so the DSC stream begins
++ * while the DSI FIFO is empty and stays byte-aligned (vendor invariant).
++ */
++void mtk_crtc_stream_start(struct drm_crtc *crtc)
++{
++	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
++	int i;
++
++	if (!mtk_crtc->enabled)
++		return;
++
++	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
++		mtk_ddp_comp_start(mtk_crtc->ddp_comp[i]);
++}
++
+ static void mtk_crtc_ddp_hw_fini(struct mtk_crtc *mtk_crtc)
+ {
+ 	struct drm_device *drm = mtk_crtc->base.dev;
+diff --git a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c b/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
+index 63daebf28..f93085465 100644
+--- a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
++++ b/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
+@@ -240,6 +240,10 @@ static void mtk_dsc_config(struct device *dev, unsigned int w,
+ 	unsigned int bit_per_pixel = 128;
+ 	unsigned int chunk_size, pad_num, reg_val;
+ 
++	/* Vendor bypasses the DSC shadow so the config latches immediately. */
++	mtk_ddp_write_mask(NULL, DSC_BYPASS_SHADOW, &priv->cmdq_reg, priv->regs,
++			   DISP_REG_DSC_SHADOW, DSC_BYPASS_SHADOW);
++
+ 	/* Bring-up: force the PQ blocks into relay to isolate DSC/DSI. */
+ 	mtk_dsc_relay_pq();
+ 
+@@ -338,6 +342,12 @@ static void mtk_dsc_start(struct device *dev)
+ {
+ 	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+ 
++	/* Vendor forces the shadow commit before enabling the DSC. */
++	mtk_ddp_write_mask(NULL, DSC_FORCE_COMMIT, &priv->cmdq_reg, priv->regs,
++			   DISP_REG_DSC_SHADOW, DSC_FORCE_COMMIT);
++	/* Re-assert UFOE_SEL: a stop/start pair clears DSC_CON. */
++	mtk_ddp_write_mask(NULL, DSC_UFOE_SEL, &priv->cmdq_reg, priv->regs,
++			   DISP_REG_DSC_CON, DSC_UFOE_SEL);
+ 	mtk_ddp_write_mask(NULL, DSC_EN, &priv->cmdq_reg, priv->regs,
+ 			   DISP_REG_DSC_CON, DSC_EN);
+ 	mtk_ddp_write_mask(NULL, 0x4000, &priv->cmdq_reg,
+diff --git a/drivers/gpu/drm/mediatek/mtk_drm_drv.h b/drivers/gpu/drm/mediatek/mtk_drm_drv.h
+index d48da019a..bf32800db 100644
+--- a/drivers/gpu/drm/mediatek/mtk_drm_drv.h
++++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.h
+@@ -68,6 +68,8 @@ struct mtk_drm_private {
+ 	struct mtk_drm_private **all_drm_private;
+ };
+ 
++void mtk_crtc_stream_start(struct drm_crtc *crtc);
++
+ extern struct platform_driver mtk_disp_aal_driver;
+ extern struct platform_driver mtk_disp_ccorr_driver;
+ extern struct platform_driver mtk_disp_color_driver;
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index e2149ccdd..d288b4d39 100644
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -853,6 +853,7 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi)
+ 		return;
+ 
+ 	mtk_dsi_set_mode(dsi);
++	mtk_dsi_clk_hs_mode(dsi, 1);
+ 	mtk_dsi_start(dsi);
+ 
+ 	dsi->enabled = true;
+@@ -923,7 +924,20 @@ static void mtk_dsi_bridge_atomic_enable(struct drm_bridge *bridge,
+ 	if (dsi->refcount == 0)
+ 		return;
+ 
++	/*
++	 * The engine reset discards FIFO content, so it must happen while
++	 * the RDMA/DSC source is not producing (mtk_crtc defers its start
++	 * for DSI outputs).  Re-latch the VM/timing programming and start
++	 * the video first, then start the source (vendor order); the FIFO
++	 * keeps byte order so the DSC stream stays aligned from its first
++	 * byte.
++	 */
++	mtk_dsi_reset_engine(dsi);
++	mtk_dsi_set_vm_cmd(dsi);
++	mtk_dsi_config_vdo_timing(dsi);
+ 	mtk_output_dsi_enable(dsi);
++	if (dsi->bridge.encoder && dsi->bridge.encoder->crtc)
++		mtk_crtc_stream_start(dsi->bridge.encoder->crtc);
+ 	if (!was_enabled)
+ 		mtk_dsi_dump_regs(dsi);
+ }
+@@ -940,7 +954,7 @@ static void mtk_dsi_bridge_atomic_pre_enable(struct drm_bridge *bridge,
+ 		drm_err(drm, "failed to power on dsi\n");
+ 
+ 	mtk_dsi_lane_ready(dsi);
+-	mtk_dsi_clk_hs_mode(dsi, 1);
++	/* Keep the clock lane in LP until the video start (vendor order). */
+ }
+ 
+ static void mtk_dsi_bridge_atomic_post_disable(struct drm_bridge *bridge,
+@@ -1410,7 +1424,8 @@ static const struct mtk_dsi_driver_data mt8183_dsi_driver_data = {
+ static const struct mtk_dsi_driver_data mt6877_dsi_driver_data = {
+ 	.reg_cmdq_off = 0x200,
+ 	.reg_vm_cmd_off = 0x130,
+-	.has_shadow_ctl = false,
++	.reg_shadow_dbg_off = 0x190,
++	.has_shadow_ctl = true,
+ 	.has_size_ctl = true,
+ 	.dsc_data_rate = 831000000,
+ 	.vendor_vdo_timing = true,
+-- 
+2.53.0
+

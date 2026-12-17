@@ -1,0 +1,153 @@
+From abdd3877631eeb439b4ee9aae0cf88d847c0d076 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 17:05:30 +0800
+Subject: [PATCH 2/6] arm64: dts: mediatek: mt6877: add shallow CPU idle states
+ and align A55 capacity
+
+Add the vendor cpu-off-l and cpu-off-b shallow PSCI idle states for
+both clusters (arm,idle-state with suspend parameter 0x00010001) and
+attach them to the A55/A78 CPUs. Deep cluster/mcusys states stay
+disabled because they depend on the vendor SPM/mtk_lpm resource model.
+Align the A55 capacity-dmips-mhz value with the vendor DTS (380 -> 273).
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi | 42 ++++++++++++++++++++----
+ 1 file changed, 36 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index e897dbb4d..79d07b151 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -84,11 +84,12 @@ cpu0: cpu@0 {
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x0>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&cpuoff_l>;
+ 			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
+ 			clock-names = "cpu", "intermediate";
+ 			operating-points-v2 = <&cluster0_opp>;
+ 			proc-supply = <&mt6315_6_vbuck3>;
+-			capacity-dmips-mhz = <380>;
++			capacity-dmips-mhz = <273>;
+ 			dynamic-power-coefficient = <85>;
+ 			#cooling-cells = <2>;
+ 		};
+@@ -98,11 +99,12 @@ cpu1: cpu@100 {
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x100>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&cpuoff_l>;
+ 			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
+ 			clock-names = "cpu", "intermediate";
+ 			operating-points-v2 = <&cluster0_opp>;
+ 			proc-supply = <&mt6315_6_vbuck3>;
+-			capacity-dmips-mhz = <380>;
++			capacity-dmips-mhz = <273>;
+ 			dynamic-power-coefficient = <85>;
+ 			#cooling-cells = <2>;
+ 		};
+@@ -112,11 +114,12 @@ cpu2: cpu@200 {
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x200>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&cpuoff_l>;
+ 			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
+ 			clock-names = "cpu", "intermediate";
+ 			operating-points-v2 = <&cluster0_opp>;
+ 			proc-supply = <&mt6315_6_vbuck3>;
+-			capacity-dmips-mhz = <380>;
++			capacity-dmips-mhz = <273>;
+ 			dynamic-power-coefficient = <85>;
+ 			#cooling-cells = <2>;
+ 		};
+@@ -126,11 +129,12 @@ cpu3: cpu@300 {
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x300>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&cpuoff_l>;
+ 			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
+ 			clock-names = "cpu", "intermediate";
+ 			operating-points-v2 = <&cluster0_opp>;
+ 			proc-supply = <&mt6315_6_vbuck3>;
+-			capacity-dmips-mhz = <380>;
++			capacity-dmips-mhz = <273>;
+ 			dynamic-power-coefficient = <85>;
+ 			#cooling-cells = <2>;
+ 		};
+@@ -140,11 +144,12 @@ cpu4: cpu@400 {
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x400>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&cpuoff_l>;
+ 			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
+ 			clock-names = "cpu", "intermediate";
+ 			operating-points-v2 = <&cluster0_opp>;
+ 			proc-supply = <&mt6315_6_vbuck3>;
+-			capacity-dmips-mhz = <380>;
++			capacity-dmips-mhz = <273>;
+ 			dynamic-power-coefficient = <85>;
+ 			#cooling-cells = <2>;
+ 		};
+@@ -154,11 +159,12 @@ cpu5: cpu@500 {
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x500>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&cpuoff_l>;
+ 			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
+ 			clock-names = "cpu", "intermediate";
+ 			operating-points-v2 = <&cluster0_opp>;
+ 			proc-supply = <&mt6315_6_vbuck3>;
+-			capacity-dmips-mhz = <380>;
++			capacity-dmips-mhz = <273>;
+ 			dynamic-power-coefficient = <85>;
+ 			#cooling-cells = <2>;
+ 		};
+@@ -168,6 +174,7 @@ cpu6: cpu@600 {
+ 			compatible = "arm,cortex-a78";
+ 			reg = <0x600>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&cpuoff_b>;
+ 			clocks = <&{/mcucfg1@0c530000} 1>, <&clk26m>;
+ 			clock-names = "cpu", "intermediate";
+ 			operating-points-v2 = <&cluster1_opp>;
+@@ -182,6 +189,7 @@ cpu7: cpu@700 {
+ 			compatible = "arm,cortex-a78";
+ 			reg = <0x700>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&cpuoff_b>;
+ 			clocks = <&{/mcucfg1@0c530000} 1>, <&clk26m>;
+ 			clock-names = "cpu", "intermediate";
+ 			operating-points-v2 = <&cluster1_opp>;
+@@ -222,6 +230,28 @@ core1 {
+ 				};
+ 			};
+ 		};
++
++		idle-states {
++			entry-method = "psci";
++
++			cpuoff_l: cpu-off-l {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x00010001>;
++				local-timer-stop;
++				entry-latency-us = <50>;
++				exit-latency-us = <100>;
++				min-residency-us = <1600>;
++			};
++
++			cpuoff_b: cpu-off-b {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x00010001>;
++				local-timer-stop;
++				entry-latency-us = <50>;
++				exit-latency-us = <100>;
++				min-residency-us = <1400>;
++			};
++		};
+ 	};
+ 
+ 	timer {
+-- 
+2.53.0
+

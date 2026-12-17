@@ -1,0 +1,172 @@
+From 6ac6803d97f05e376ccdfac7e249f3c726c8b558 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 13:45:55 +0800
+Subject: [PATCH] feat(drm/panfrost): boost GPU devfreq on job submission
+
+simple_ondemand only reevaluates on its 50 ms poll, and the first poll after an idle period still contains the accumulated idle time, so a job submitted to an idle GPU can run at 385 MHz long enough to hit JOB_TIMEOUT_MS (500 ms) and trigger a full GPU reset.
+
+Request the fastest OPP through a PM QoS min-frequency request whenever the first job becomes busy, and release it 20 ms after the last job completes. The boost is also dropped in panfrost_devfreq_suspend() before runtime PM powers the GPU domains off; the delayed work skips inactive devices for the same reason.
+
+Verified on boot-l13-gpub2: idle 385 MHz, min_freq 950 MHz while a job runs, back to 385 MHz after 2 s; 12 cold-start glmark runs with zero gpu sched timeout (baseline simple_ondemand had ~1/6), clean reboot with KWin/Plasma up and tainted=0.
+---
+ drivers/gpu/drm/panfrost/panfrost_devfreq.c | 65 +++++++++++++++++++++
+ drivers/gpu/drm/panfrost/panfrost_devfreq.h |  5 ++
+ 2 files changed, 70 insertions(+)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_devfreq.c b/drivers/gpu/drm/panfrost/panfrost_devfreq.c
+index 0fe81d259..962e0cfbb 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_devfreq.c
++++ b/drivers/gpu/drm/panfrost/panfrost_devfreq.c
+@@ -7,6 +7,7 @@
+ #include <linux/nvmem-consumer.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_opp.h>
++#include <linux/pm_runtime.h>
+ 
+ #include <drm/drm_print.h>
+ 
+@@ -54,6 +55,28 @@ static void panfrost_devfreq_reset(struct panfrost_devfreq *pfdevfreq)
+ 	pfdevfreq->time_last_update = ktime_get();
+ }
+ 
++static void panfrost_devfreq_boost_work(struct work_struct *work)
++{
++	struct panfrost_devfreq *pfdevfreq =
++		container_of(to_delayed_work(work), struct panfrost_devfreq,
++			     boost_work);
++	struct device *dev = pfdevfreq->devfreq->dev.parent;
++	unsigned long irqflags;
++	bool idle;
++
++	spin_lock_irqsave(&pfdevfreq->lock, irqflags);
++	idle = pfdevfreq->busy_count == 0;
++	spin_unlock_irqrestore(&pfdevfreq->lock, irqflags);
++
++	/*
++	 * Never touch the frequency while runtime PM is powering the GPU
++	 * down: panfrost_devfreq_suspend() drops the boost before the power
++	 * domains are turned off.
++	 */
++	if (idle && pm_runtime_active(dev))
++		dev_pm_qos_update_request(&pfdevfreq->boost_req, 0);
++}
++
+ static int panfrost_devfreq_get_dev_status(struct device *dev,
+ 					   struct devfreq_dev_status *status)
+ {
+@@ -214,6 +237,15 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
+ 	}
+ 	pfdevfreq->devfreq = devfreq;
+ 
++	INIT_DELAYED_WORK(&pfdevfreq->boost_work, panfrost_devfreq_boost_work);
++
++	ret = dev_pm_qos_add_request(dev, &pfdevfreq->boost_req,
++				     DEV_PM_QOS_MIN_FREQUENCY, 0);
++	if (ret) {
++		DRM_DEV_ERROR(dev, "Couldn't add devfreq boost request\n");
++		return ret;
++	}
++
+ 	cooling = devfreq_cooling_em_register(devfreq, NULL);
+ 	if (IS_ERR(cooling))
+ 		DRM_DEV_INFO(dev, "Failed to register cooling device\n");
+@@ -227,6 +259,14 @@ void panfrost_devfreq_fini(struct panfrost_device *pfdev)
+ {
+ 	struct panfrost_devfreq *pfdevfreq = &pfdev->pfdevfreq;
+ 
++	if (!pfdevfreq->devfreq)
++		return;
++
++	cancel_delayed_work_sync(&pfdevfreq->boost_work);
++
++	if (dev_pm_qos_request_active(&pfdevfreq->boost_req))
++		dev_pm_qos_remove_request(&pfdevfreq->boost_req);
++
+ 	if (pfdevfreq->cooling) {
+ 		devfreq_cooling_unregister(pfdevfreq->cooling);
+ 		pfdevfreq->cooling = NULL;
+@@ -252,12 +292,18 @@ void panfrost_devfreq_suspend(struct panfrost_device *pfdev)
+ 	if (!pfdevfreq->devfreq)
+ 		return;
+ 
++	cancel_delayed_work_sync(&pfdevfreq->boost_work);
++
++	if (dev_pm_qos_request_active(&pfdevfreq->boost_req))
++		dev_pm_qos_update_request(&pfdevfreq->boost_req, 0);
++
+ 	devfreq_suspend_device(pfdevfreq->devfreq);
+ }
+ 
+ void panfrost_devfreq_record_busy(struct panfrost_devfreq *pfdevfreq)
+ {
+ 	unsigned long irqflags;
++	bool first;
+ 
+ 	if (!pfdevfreq->devfreq)
+ 		return;
+@@ -266,14 +312,28 @@ void panfrost_devfreq_record_busy(struct panfrost_devfreq *pfdevfreq)
+ 
+ 	panfrost_devfreq_update_utilization(pfdevfreq);
+ 
++	first = !pfdevfreq->busy_count;
+ 	pfdevfreq->busy_count++;
+ 
+ 	spin_unlock_irqrestore(&pfdevfreq->lock, irqflags);
++
++	/*
++	 * A job submitted to an idle GPU must not start at the lowest OPP:
++	 * simple_ondemand only reacts on its next poll, which can be far
++	 * longer than the job timeout if the GPU has been idle for a while.
++	 * Raise the minimum frequency for as long as jobs are in flight.
++	 */
++	if (first) {
++		cancel_delayed_work_sync(&pfdevfreq->boost_work);
++		dev_pm_qos_update_request(&pfdevfreq->boost_req,
++					  pfdevfreq->fast_rate / 1000);
++	}
+ }
+ 
+ void panfrost_devfreq_record_idle(struct panfrost_devfreq *pfdevfreq)
+ {
+ 	unsigned long irqflags;
++	bool last;
+ 
+ 	if (!pfdevfreq->devfreq)
+ 		return;
+@@ -283,6 +343,11 @@ void panfrost_devfreq_record_idle(struct panfrost_devfreq *pfdevfreq)
+ 	panfrost_devfreq_update_utilization(pfdevfreq);
+ 
+ 	WARN_ON(--pfdevfreq->busy_count < 0);
++	last = pfdevfreq->busy_count == 0;
+ 
+ 	spin_unlock_irqrestore(&pfdevfreq->lock, irqflags);
++
++	if (last)
++		schedule_delayed_work(&pfdevfreq->boost_work,
++				      msecs_to_jiffies(20));
+ }
+diff --git a/drivers/gpu/drm/panfrost/panfrost_devfreq.h b/drivers/gpu/drm/panfrost/panfrost_devfreq.h
+index 48dbe185f..8b24a4f5a 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_devfreq.h
++++ b/drivers/gpu/drm/panfrost/panfrost_devfreq.h
+@@ -5,8 +5,10 @@
+ #define __PANFROST_DEVFREQ_H__
+ 
+ #include <linux/devfreq.h>
++#include <linux/pm_qos.h>
+ #include <linux/spinlock.h>
+ #include <linux/ktime.h>
++#include <linux/workqueue.h>
+ 
+ struct devfreq;
+ struct thermal_cooling_device;
+@@ -22,6 +24,9 @@ struct panfrost_devfreq {
+ 	unsigned long current_frequency;
+ 	unsigned long fast_rate;
+ 
++	struct dev_pm_qos_request boost_req;
++	struct delayed_work boost_work;
++
+ 	ktime_t busy_time;
+ 	ktime_t idle_time;
+ 	ktime_t time_last_update;

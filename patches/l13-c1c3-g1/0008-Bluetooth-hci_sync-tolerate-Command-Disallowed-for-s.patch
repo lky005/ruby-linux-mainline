@@ -1,0 +1,46 @@
+From f9e39f8c01a6ebc3d926838648e313a35bcee3d4 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 20:09:44 +0800
+Subject: [PATCH 8/8] Bluetooth: hci_sync: tolerate Command Disallowed for sync
+ train
+
+The MT6635 controller used on ruby advertises LMP Sync Train but
+rejects HCI_OP_READ_SYNC_TRAIN_PARAMS with Command Disallowed (0x0c),
+which aborts hci_dev_open and leaves hci0 stuck DOWN.  This command is
+optional; treat the status as unsupported and continue init.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ net/bluetooth/hci_sync.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/net/bluetooth/hci_sync.c b/net/bluetooth/hci_sync.c
+index 8f90e5ffe..986f697d7 100644
+--- a/net/bluetooth/hci_sync.c
++++ b/net/bluetooth/hci_sync.c
+@@ -5168,11 +5168,20 @@ static int hci_get_mws_transport_config_sync(struct hci_dev *hdev)
+ /* Check for Synchronization Train support */
+ static int hci_read_sync_train_params_sync(struct hci_dev *hdev)
+ {
++	int err;
++
+ 	if (!lmp_sync_train_capable(hdev))
+ 		return 0;
+ 
+-	return __hci_cmd_sync_status(hdev, HCI_OP_READ_SYNC_TRAIN_PARAMS,
+-				     0, NULL, HCI_CMD_TIMEOUT);
++	err = __hci_cmd_sync_status(hdev, HCI_OP_READ_SYNC_TRAIN_PARAMS,
++				    0, NULL, HCI_CMD_TIMEOUT);
++	/* The MT6635 advertises LMP Sync Train but rejects this optional
++	 * command with Command Disallowed (0x0c).
++	 */
++	if (err == -EBADRQC)
++		return 0;
++
++	return err;
+ }
+ 
+ /* Enable Secure Connections if supported and configured */
+-- 
+2.53.0
+

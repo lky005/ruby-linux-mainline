@@ -1,0 +1,138 @@
+From 7cbae3c35986dbed3799385c5b694261ad0cbc6c Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 22:45:53 +0800
+Subject: [PATCH 3/7] clk: mediatek: mt6877-mfgao: measure PLL rate with FQMTR
+
+The cached PCW/POSDIV decode only reflects what was programmed, not the
+actual PLL output.  Add a read-only PLL4H FQMTR measurement after
+programming MFGPLL1/MFGPLL4 while the GPU power domain is on, following
+vendor mt_get_subsys_freq() (clk-fmeter-mt6877.c:559-589).  Log the
+requested, programmed and measured rates once per distinct rate so the
+programmed values can be verified against hardware.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/clk/mediatek/clk-mt6877-mfgao.c | 64 ++++++++++++++++++++++++-
+ 1 file changed, 62 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/clk/mediatek/clk-mt6877-mfgao.c b/drivers/clk/mediatek/clk-mt6877-mfgao.c
+index dc42ca7b4..eb0df458b 100644
+--- a/drivers/clk/mediatek/clk-mt6877-mfgao.c
++++ b/drivers/clk/mediatek/clk-mt6877-mfgao.c
+@@ -27,6 +27,10 @@
+ #define MFGPLL4_CON0		0x38
+ #define MFGPLL4_CON1		0x3c
+ 
++/* PLL4H FQMTR meter block inside MFGAO (vendor clk-fmeter-mt6877.c) */
++#define MFGAO_FQMTR_CON0	0x200
++#define MFGAO_FQMTR_CON1	0x204
++
+ #define PLL_EN			BIT(0)
+ #define PLL_GLITCH_FREE_EN	BIT(4)
+ #define SDM_PCW_CHG		BIT(31)
+@@ -42,10 +46,15 @@
+ 
+ struct mfgao_pll {
+ 	struct clk_hw hw;
++	struct device *dev;
++	const char *name;
+ 	void __iomem *base;
+ 	u32 con0_ofs;
+ 	u32 con1_ofs;
++	u32 fmeter_id;
+ 	unsigned long rate;
++	unsigned long measured_rate;
++	unsigned long logged_rate;
+ 	u32 pcw;
+ 	u32 posdiv;
+ 	bool prepared;
+@@ -84,6 +93,43 @@ static u32 mfgao_pll_posdiv_for_rate(unsigned long rate)
+ 	return 4;		/* POSDIV /16 */
+ }
+ 
++/*
++ * Measure the PLL frequency with the PLL4H FQMTR block while the GPU power
++ * domain is on.  The register sequence mirrors vendor mt_get_subsys_freq()
++ * (vendor drivers/clk/mediatek/clk-fmeter-mt6877.c:559-589).
++ */
++static unsigned long mfgao_pll_measure_rate(struct mfgao_pll *pll)
++{
++	void __iomem *con0 = pll->base + MFGAO_FQMTR_CON0;
++	void __iomem *con1 = pll->base + MFGAO_FQMTR_CON1;
++	u32 cnt;
++	int i = 0;
++
++	writel(readl(con0) & 0xffff7fff, con0);
++	writel(readl(con0) | 0x8000, con0);
++	writel((readl(con0) & 0x00fffff8) | pll->fmeter_id, con0);
++	writel((readl(con1) & 0xfc00ffff) | (0x3ff << 16), con1);
++	writel((readl(con0) & 0x00ffffff) | (3 << 24), con0);
++	writel((readl(con0) & 0xffff8007) | 0x1000, con0);
++	writel(readl(con0) | 0x10, con0);
++
++	while (readl(con0) & 0x10) {
++		udelay(10);
++		if (++i > 30) {
++			dev_warn(pll->dev, "%s: FQMTR timeout con0=0x%08x\n",
++				 pll->name, readl(con0));
++			writel(0x8000, con0);
++			return 0;
++		}
++	}
++
++	cnt = readl(con1) & 0xffff;
++	writel(0x8000, con0);
++
++	/* counter * 26 MHz / 1024, meter runs at /4 => restore *4 */
++	return (unsigned long)cnt * 26000ULL / 1024 * 4 * 1000;
++}
++
+ static int mfgao_pll_program(struct mfgao_pll *pll)
+ {
+ 	u32 posdiv = mfgao_pll_posdiv_for_rate(pll->rate);
+@@ -100,6 +146,16 @@ static int mfgao_pll_program(struct mfgao_pll *pll)
+ 	pll->pcw = pcw;
+ 	pll->posdiv = posdiv;
+ 	pll->prepared = true;
++
++	pll->measured_rate = mfgao_pll_measure_rate(pll);
++	if (pll->rate != pll->logged_rate) {
++		dev_info(pll->dev,
++			 "%s: requested %lu Hz programmed %lu Hz measured %lu Hz\n",
++			 pll->name, pll->rate,
++			 mfgao_pll_rate_from_pcw(pcw, posdiv),
++			 pll->measured_rate);
++		pll->logged_rate = pll->rate;
++	}
+ 	return 0;
+ }
+ 
+@@ -175,9 +231,10 @@ static const struct {
+ 	const char *name;
+ 	u32 con0_ofs;
+ 	u32 con1_ofs;
++	u32 fmeter_id;
+ } mfgao_plls[MFGAO_NR_CLK] = {
+-	{ "mfg_ao_mfgpll1", MFGPLL1_CON0, MFGPLL1_CON1 },
+-	{ "mfg_ao_mfgpll4", MFGPLL4_CON0, MFGPLL4_CON1 },
++	{ "mfg_ao_mfgpll1", MFGPLL1_CON0, MFGPLL1_CON1, 0 },
++	{ "mfg_ao_mfgpll4", MFGPLL4_CON0, MFGPLL4_CON1, 3 },
+ };
+ 
+ static int clk_mt6877_mfgao_probe(struct platform_device *pdev)
+@@ -209,9 +266,12 @@ static int clk_mt6877_mfgao_probe(struct platform_device *pdev)
+ 		pll = devm_kzalloc(dev, sizeof(*pll), GFP_KERNEL);
+ 		if (!pll)
+ 			return -ENOMEM;
++		pll->dev = dev;
++		pll->name = mfgao_plls[i].name;
+ 		pll->base = base;
+ 		pll->con0_ofs = mfgao_plls[i].con0_ofs;
+ 		pll->con1_ofs = mfgao_plls[i].con1_ofs;
++		pll->fmeter_id = mfgao_plls[i].fmeter_id;
+ 		pll->rate = MFGAO_DEFAULT_RATE;
+ 		pll->posdiv = mfgao_pll_posdiv_for_rate(pll->rate);
+ 		pll->pcw = mfgao_pll_pcw(pll->rate, pll->posdiv);
+-- 
+2.53.0
+

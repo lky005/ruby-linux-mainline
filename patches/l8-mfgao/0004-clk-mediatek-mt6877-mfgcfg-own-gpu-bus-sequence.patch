@@ -1,0 +1,281 @@
+From 46c008625b9876bba18dbd4f672787f9ba4efc42 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 09:58:38 +0800
+Subject: [PATCH] clk: mediatek: mt6877-mfgcfg: own GPU bus bring-up sequence
+
+Move the mfgcfg ASYNC bridge/Q-channel setup from the MFGAO PLL clock
+driver into the mfgcfg gate provider.  The sequence is needed while the
+MFG power domains are on and is now executed from the BG3D gate prepare
+callback, keeping the PLL driver limited to clock programming.
+
+The MFGAO driver no longer maps the mfgcfg register window.  Device
+testing on MT6877 passes GPU probe, GLES rendering and reboot.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/clk/mediatek/clk-mt6877-mfgao.c  |  34 +-----
+ drivers/clk/mediatek/clk-mt6877-mfgcfg.c | 149 ++++++++++++++++++-----
+ 2 files changed, 120 insertions(+), 63 deletions(-)
+
+diff --git a/drivers/clk/mediatek/clk-mt6877-mfgao.c b/drivers/clk/mediatek/clk-mt6877-mfgao.c
+index 91701b900..84d1254f5 100644
+--- a/drivers/clk/mediatek/clk-mt6877-mfgao.c
++++ b/drivers/clk/mediatek/clk-mt6877-mfgao.c
+@@ -43,7 +43,6 @@
+ struct mfgao_pll {
+ 	struct clk_hw hw;
+ 	void __iomem *base;
+-	void __iomem *mfg;
+ 	u32 con0_ofs;
+ 	u32 con1_ofs;
+ 	unsigned long rate;
+@@ -81,31 +80,6 @@ static u32 mfgao_pll_posdiv_for_rate(unsigned long rate)
+ 	return 4;		/* POSDIV /16 */
+ }
+ 
+-/*
+- * GPU bus bring-up, mirroring the iOS XNU RubyGPU power path:
+- * enable the four core async bridges, clear the Q-channel overrides,
+- * switch QCHANNEL to handshake mode and wait for bus idle.  Re-applied
+- * on every prepare because the mfgcfg block loses state when the MFG
+- * power domains are switched off.
+- */
+-static void mfgao_mfg_bus_setup(struct mfgao_pll *pll)
+-{
+-	u32 val;
+-	int i;
+-
+-	val = readl(pll->mfg + 0x020);
+-	writel(val | (0xfu << 22), pll->mfg + 0x020);
+-	val = readl(pll->mfg + 0x0b0);
+-	writel(val & ~((1u << 21) | (1u << 10)), pll->mfg + 0x0b0);
+-	writel(1, pll->mfg + 0x0b4);
+-	writel(3, pll->mfg + 0x170);
+-	for (i = 0; i < 1000; i++) {
+-		if (readl(pll->mfg + 0x178) & BIT(2))
+-			break;
+-		udelay(10);
+-	}
+-}
+-
+ static int mfgao_pll_program(struct mfgao_pll *pll)
+ {
+ 	u32 posdiv = mfgao_pll_posdiv_for_rate(pll->rate);
+@@ -129,7 +103,6 @@ static int mfgao_pll_prepare(struct clk_hw *hw)
+ {
+ 	struct mfgao_pll *pll = container_of(hw, struct mfgao_pll, hw);
+ 
+-	mfgao_mfg_bus_setup(pll);
+ 	return mfgao_pll_program(pll);
+ }
+ 
+@@ -207,16 +180,12 @@ static int clk_mt6877_mfgao_probe(struct platform_device *pdev)
+ {
+ 	struct clk_hw_onecell_data *clk_data;
+ 	struct device *dev = &pdev->dev;
+-	void __iomem *base, *mfg;
++	void __iomem *base;
+ 	int i, ret;
+ 
+ 	base = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(base))
+ 		return PTR_ERR(base);
+-	mfg = devm_platform_ioremap_resource(pdev, 1);
+-	if (IS_ERR(mfg))
+-		return PTR_ERR(mfg);
+-
+ 	clk_data = devm_kzalloc(dev, struct_size(clk_data, hws, MFGAO_NR_CLK),
+ 				GFP_KERNEL);
+ 	if (!clk_data)
+@@ -237,7 +206,6 @@ static int clk_mt6877_mfgao_probe(struct platform_device *pdev)
+ 		if (!pll)
+ 			return -ENOMEM;
+ 		pll->base = base;
+-		pll->mfg = mfg;
+ 		pll->con0_ofs = mfgao_plls[i].con0_ofs;
+ 		pll->con1_ofs = mfgao_plls[i].con1_ofs;
+ 		pll->rate = MFGAO_DEFAULT_RATE;
+diff --git a/drivers/clk/mediatek/clk-mt6877-mfgcfg.c b/drivers/clk/mediatek/clk-mt6877-mfgcfg.c
+index 07a1ded42..0ce52f866 100644
+--- a/drivers/clk/mediatek/clk-mt6877-mfgcfg.c
++++ b/drivers/clk/mediatek/clk-mt6877-mfgcfg.c
+@@ -3,51 +3,140 @@
+  * MediaTek MT6877 mfgcfg clock controller
+  *
+  * The GPU bus gate (BG3D) lives in the mfgcfg block at 0x13fbf000.
+- * Register layout matches the vendor clk-mt6877-mfgcfg.c:
+- *   STA 0x00, SET 0x04, CLR 0x08, bit 0.
++ * The same block needs the ASYNC bridge / Q-channel setup before the GPU
++ * can submit jobs.  Run that sequence from the gate prepare callback,
++ * while the MFG power domains are already enabled.
++ *
++ * Vendor reference: clk-mt6877-mfgcfg.c (register layout: STA 0x00,
++ * SET 0x04, CLR 0x08, bit 0) and the iOS XNU RubyGPU power path for the
++ * mfg020/mfg0b0/mfg0b4/mfg170/mfg178 sequence.
+  */
+-
+ #include <linux/clk-provider.h>
++#include <linux/delay.h>
++#include <linux/io.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/platform_device.h>
+ 
+-#include "clk-gate.h"
+-#include "clk-mtk.h"
+-
+-/* Local binding IDs; the MFG config block is a separate clock provider. */
+-#define CLK_MFGCFG_BG3D		0
+-#define CLK_MFGCFG_NR_CLK	1
++#define MFGCFG_STA		0x00
++#define MFGCFG_SET		0x04
++#define MFGCFG_CLR		0x08
++#define MFGCFG_BG3D_BIT		0
++#define MFGCFG_NR_CLK		1
+ 
+-static const struct mtk_gate_regs mfgcfg_cg_regs = {
+-	.sta_ofs = 0x0,
+-	.set_ofs = 0x4,
+-	.clr_ofs = 0x8,
++struct mfgcfg_clock {
++	struct clk_hw hw;
++	void __iomem *base;
+ };
+ 
+-static const struct mtk_gate mfgcfg_clks[] = {
+-	GATE_MTK(CLK_MFGCFG_BG3D, "mfgcfg_bg3d",
+-		 "mfg_internal2_ck", &mfgcfg_cg_regs, 0,
+-		 &mtk_clk_gate_ops_setclr),
+-};
++static const char * const mfgcfg_parents[] = { "mfg_internal2_ck" };
++
++/*
++ * GPU bus bring-up, mirroring the iOS XNU RubyGPU power path:
++ * enable the four core async bridges, clear the Q-channel overrides,
++ * switch QCHANNEL to handshake mode and wait for bus idle.
++ */
++static void mfgcfg_bus_setup(struct mfgcfg_clock *mfg)
++{
++	u32 val;
++	int i;
++
++	val = readl(mfg->base + 0x020);
++	writel(val | (0xfu << 22), mfg->base + 0x020);
++	val = readl(mfg->base + 0x0b0);
++	writel(val & ~((1u << 21) | (1u << 10)), mfg->base + 0x0b0);
++	writel(1, mfg->base + 0x0b4);
++	writel(3, mfg->base + 0x170);
++	for (i = 0; i < 1000; i++) {
++		if (readl(mfg->base + 0x178) & BIT(2))
++			break;
++		udelay(10);
++	}
++}
++
++static int mfgcfg_clk_prepare(struct clk_hw *hw)
++{
++	struct mfgcfg_clock *mfg = container_of(hw, struct mfgcfg_clock, hw);
++
++	mfgcfg_bus_setup(mfg);
++	return 0;
++}
++
++static int mfgcfg_clk_enable(struct clk_hw *hw)
++{
++	struct mfgcfg_clock *mfg = container_of(hw, struct mfgcfg_clock, hw);
+ 
+-static const struct mtk_clk_desc mfgcfg_desc = {
+-	.clks = mfgcfg_clks,
+-	.num_clks = ARRAY_SIZE(mfgcfg_clks),
++	writel(BIT(MFGCFG_BG3D_BIT), mfg->base + MFGCFG_CLR);
++	return 0;
++}
++
++static void mfgcfg_clk_disable(struct clk_hw *hw)
++{
++	struct mfgcfg_clock *mfg = container_of(hw, struct mfgcfg_clock, hw);
++
++	writel(BIT(MFGCFG_BG3D_BIT), mfg->base + MFGCFG_SET);
++}
++
++static int mfgcfg_clk_is_enabled(struct clk_hw *hw)
++{
++	struct mfgcfg_clock *mfg = container_of(hw, struct mfgcfg_clock, hw);
++
++	return !(readl(mfg->base + MFGCFG_STA) & BIT(MFGCFG_BG3D_BIT));
++}
++
++static const struct clk_ops mfgcfg_clk_ops = {
++	.prepare = mfgcfg_clk_prepare,
++	.enable = mfgcfg_clk_enable,
++	.disable = mfgcfg_clk_disable,
++	.is_enabled = mfgcfg_clk_is_enabled,
+ };
+ 
++static int clk_mt6877_mfgcfg_probe(struct platform_device *pdev)
++{
++	struct clk_hw_onecell_data *clk_data;
++	struct mfgcfg_clock *mfg;
++	struct clk_init_data init = {
++		.name = "mfgcfg_bg3d",
++		.ops = &mfgcfg_clk_ops,
++		.parent_names = mfgcfg_parents,
++		.num_parents = ARRAY_SIZE(mfgcfg_parents),
++		.flags = CLK_SET_RATE_PARENT,
++	};
++	int ret;
++
++	mfg = devm_kzalloc(&pdev->dev, sizeof(*mfg), GFP_KERNEL);
++	if (!mfg)
++		return -ENOMEM;
++
++	mfg->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(mfg->base))
++		return PTR_ERR(mfg->base);
++	mfg->hw.init = &init;
++
++	clk_data = devm_kzalloc(&pdev->dev,
++				struct_size(clk_data, hws, MFGCFG_NR_CLK),
++				GFP_KERNEL);
++	if (!clk_data)
++		return -ENOMEM;
++	clk_data->num = MFGCFG_NR_CLK;
++
++	ret = devm_clk_hw_register(&pdev->dev, &mfg->hw);
++	if (ret)
++		return ret;
++	clk_data->hws[0] = &mfg->hw;
++
++	return of_clk_add_hw_provider(pdev->dev.of_node,
++				      of_clk_hw_onecell_get, clk_data);
++}
++
+ static const struct of_device_id of_match_clk_mt6877_mfgcfg[] = {
+-	{
+-		.compatible = "mediatek,mt6877-mfgcfg",
+-		.data = &mfgcfg_desc,
+-	}, {
+-		/* sentinel */
+-	}
++	{ .compatible = "mediatek,mt6877-mfgcfg" },
++	{ /* sentinel */ }
+ };
+ MODULE_DEVICE_TABLE(of, of_match_clk_mt6877_mfgcfg);
+ 
+ static struct platform_driver clk_mt6877_mfgcfg_drv = {
+-	.probe = mtk_clk_simple_probe,
+-	.remove = mtk_clk_simple_remove,
++	.probe = clk_mt6877_mfgcfg_probe,
+ 	.driver = {
+ 		.name = "clk-mt6877-mfgcfg",
+ 		.of_match_table = of_match_clk_mt6877_mfgcfg,
+@@ -55,5 +144,5 @@ static struct platform_driver clk_mt6877_mfgcfg_drv = {
+ };
+ module_platform_driver(clk_mt6877_mfgcfg_drv);
+ 
+-MODULE_DESCRIPTION("MediaTek MT6877 mfgcfg clocks driver");
++MODULE_DESCRIPTION("MediaTek MT6877 mfgcfg clock controller");
+ MODULE_LICENSE("GPL");
+-- 
+2.53.0
+

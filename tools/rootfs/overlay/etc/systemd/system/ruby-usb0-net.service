@@ -1,0 +1,13 @@
+[Unit]
+Description=ruby USB NCM usb0 static address
+After=ruby-usb-gadget.service
+Wants=ruby-usb-gadget.service
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ruby-usb0-net.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

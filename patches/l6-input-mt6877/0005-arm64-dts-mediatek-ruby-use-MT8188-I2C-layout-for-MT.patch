@@ -1,0 +1,53 @@
+From b76468f03db6097e4d20fa48ff672294bbe84a2e Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 00:50:21 +0800
+Subject: [PATCH 05/10] arm64: dts: mediatek: ruby: use MT8188 I2C layout for
+ MT6877
+
+MT6877 implements the 64-bit FIFO controller variant (vendor i2c_common
+ver=2, fifo_support=1): the slave address register lives at 0x94 (the
+MT8188/v3 layout), not 0x04 as in MT8192/v2. With the MT8192 fallback
+every transaction was silently addressed to the PMU at 0x34, which
+broke MT6360 LDO reads (CRC mismatch) and made stray writes land in
+the PMU. Use the MT8188 fallback and document MT6877 under it.
+---
+ Documentation/devicetree/bindings/i2c/i2c-mt65xx.yaml | 2 +-
+ arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts   | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/i2c/i2c-mt65xx.yaml b/Documentation/devicetree/bindings/i2c/i2c-mt65xx.yaml
+index b09b43b69..8f938dd07 100644
+--- a/Documentation/devicetree/bindings/i2c/i2c-mt65xx.yaml
++++ b/Documentation/devicetree/bindings/i2c/i2c-mt65xx.yaml
+@@ -52,6 +52,7 @@ properties:
+           - const: mediatek,mt8173-i2c
+       - items:
+           - enum:
++              - mediatek,mt6877-i2c
+               - mediatek,mt6878-i2c
+               - mediatek,mt6991-i2c
+               - mediatek,mt8189-i2c
+@@ -59,7 +60,6 @@ properties:
+           - const: mediatek,mt8188-i2c
+       - items:
+           - enum:
+-              - mediatek,mt6877-i2c
+               - mediatek,mt6893-i2c
+               - mediatek,mt8195-i2c
+           - const: mediatek,mt8192-i2c
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index db3d47f95..4759d980e 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -151,7 +151,7 @@ pins {
+  * targets them. Override in place; do not add duplicate nodes in mt6877.dtsi.
+  */
+ &i2c5 {
+-	compatible = "mediatek,mt6877-i2c", "mediatek,mt8192-i2c";
++	compatible = "mediatek,mt6877-i2c", "mediatek,mt8188-i2c";
+ 	status = "okay";
+ 	#address-cells = <1>;
+ 	#size-cells = <0>;
+-- 
+2.53.0
+

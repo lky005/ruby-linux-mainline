@@ -1,0 +1,544 @@
+From 50ebf1668a536f22ccc5452b7c4af1ce351aace3 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 22:45:53 +0800
+Subject: [PATCH 4/7] power: supply: drop unused MT6359 gauge driver and DT
+ data
+
+The ruby board uses the TI BQ28Z610 on i2c11; the custom read-only
+MT6359 gauge was disabled in DT and has no consumers left.  Remove the
+driver, binding, Kconfig/Makefile entry, MFD cell, the disabled gauge
+node and the ruby_battery OCV tables from the lk-adapt shell (the
+disabled vendor bat_gm30 node stays).  This also clears the stale
+gauge io-channels dt-validate warning.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ .../power/supply/mediatek,mt6359-gauge.yaml   |  43 --
+ .../mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi |  27 --
+ drivers/mfd/mt6397-core.c                     |   4 -
+ drivers/power/supply/Kconfig                  |  10 -
+ drivers/power/supply/Makefile                 |   1 -
+ drivers/power/supply/mt6359-gauge.c           | 368 ------------------
+ 6 files changed, 453 deletions(-)
+ delete mode 100644 Documentation/devicetree/bindings/power/supply/mediatek,mt6359-gauge.yaml
+ delete mode 100644 drivers/power/supply/mt6359-gauge.c
+
+diff --git a/Documentation/devicetree/bindings/power/supply/mediatek,mt6359-gauge.yaml b/Documentation/devicetree/bindings/power/supply/mediatek,mt6359-gauge.yaml
+deleted file mode 100644
+index ba1302d9e..000000000
+--- a/Documentation/devicetree/bindings/power/supply/mediatek,mt6359-gauge.yaml
++++ /dev/null
+@@ -1,43 +0,0 @@
+-# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+-%YAML 1.2
+----
+-$id: http://devicetree.org/schemas/power/supply/mediatek,mt6359-gauge.yaml#
+-$schema: http://devicetree.org/meta-schemas/core.yaml#
+-
+-title: MediaTek MT6359 PMIC fuel gauge
+-
+-maintainers:
+-  - LKY <lky005@users.noreply.github.com>
+-
+-description: |
+-  The MT6359 FGADC is initialized by the firmware handoff and left
+-  running.  This driver only reads the coulomb counter and samples the
+-  battery voltage through the PMIC AUXADC IIO provider to report an
+-  OCV-based capacity.
+-
+-allOf:
+-  - $ref: power-supply.yaml#
+-
+-properties:
+-  compatible:
+-    const: mediatek,mt6359-gauge
+-
+-  io-channels:
+-    maxItems: 1
+-
+-  io-channel-names:
+-    items:
+-      - const: voltage
+-
+-  monitored-battery:
+-    description: phandle to a simple-battery with OCV-capacity tables.
+-
+-  power-supplies: true
+-
+-required:
+-  - compatible
+-  - io-channels
+-  - io-channel-names
+-  - monitored-battery
+-
+-additionalProperties: false
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+index 5e2fedfd0..fbd702b45 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+@@ -779,15 +779,6 @@ pmic_efuse {
+ 				#size-cells = <0x01>;
+ 			};
+ 
+-			gauge {
+-				compatible = "mediatek,mt6359-gauge";
+-				status = "disabled";
+-				io-channels = <&mt6359auxadc 0>;
+-				io-channel-names = "voltage";
+-				monitored-battery = <&ruby_battery>;
+-				power-supplies = <&mt6360_charger>;
+-			};
+-
+ 			mt6359auxadc: mt635x-auxadc {
+ 				compatible = "mediatek,mt6359-auxadc";
+ 				#io-channel-cells = <0x01>;
+@@ -1506,24 +1497,6 @@ accdet: accdet {
+ 		compatible = "mediatek,pmic-accdet";
+ 	};
+ 
+-	ruby_battery: battery-simple {
+-		compatible = "simple-battery";
+-		device-chemistry = "lithium-ion";
+-		voltage-min-design-microvolt = <3350000>;
+-		voltage-max-design-microvolt = <4350000>;
+-		ocv-capacity-celsius = <50 25 10 0 (-10)>;
+-		ocv-capacity-table-0 =
+-			<4322000 100>, <4305800 99>, <4293600 98>, <4281400 97>, <4270200 96>, <4258900 95>, <4246700 94>, <4234700 93>, <4223300 92>, <4211300 91>, <4200100 90>, <4189100 89>, <4178900 88>, <4168300 87>, <4156500 86>, <4146300 85>, <4135900 84>, <4125400 83>, <4114500 82>, <4104000 81>, <4093200 80>, <4083400 79>, <4074700 78>, <4067800 77>, <4060500 76>, <4048900 75>, <4035200 74>, <4021400 73>, <4010300 72>, <4001100 71>, <3994200 70>, <3988000 69>, <3982000 68>, <3976300 67>, <3968300 66>, <3961100 65>, <3953000 64>, <3945200 63>, <3935300 62>, <3922700 61>, <3908700 60>, <3896700 59>, <3887100 58>, <3878700 57>, <3870600 56>, <3864100 55>, <3858800 54>, <3853600 53>, <3847600 52>, <3843300 51>, <3838300 50>, <3833200 49>, <3829100 48>, <3825000 47>, <3821000 46>, <3816900 45>, <3813900 44>, <3810800 43>, <3807600 42>, <3802700 41>, <3799800 40>, <3797700 39>, <3795700 38>, <3793500 37>, <3790600 36>, <3788400 35>, <3785600 34>, <3783300 33>, <3780000 32>, <3775900 31>, <3771800 30>, <3768400 29>, <3765700 28>, <3761300 27>, <3756600 26>, <3752900 25>, <3749400 24>, <3745700 23>, <3743100 22>, <3739600 21>, <3734500 20>, <3728400 19>, <3722300 18>, <3717200 17>, <3711600 16>, <3703700 15>, <3696400 14>, <3693400 13>, <3692400 12>, <3691300 11>, <3690300 10>, <3687900 9>, <3682700 8>, <3662800 7>, <3622400 6>, <3569000 5>, <3495900 4>, <3386400 3>, <3167200 2>, <2803000 1>;
+-		ocv-capacity-table-1 =
+-			<4322000 100>, <4305800 99>, <4293600 98>, <4281400 97>, <4270200 96>, <4258900 95>, <4246700 94>, <4234700 93>, <4223300 92>, <4211300 91>, <4200100 90>, <4189100 89>, <4178900 88>, <4168300 87>, <4156500 86>, <4146300 85>, <4135900 84>, <4125400 83>, <4114500 82>, <4104000 81>, <4093200 80>, <4083400 79>, <4074700 78>, <4067800 77>, <4060500 76>, <4048900 75>, <4035200 74>, <4021400 73>, <4010300 72>, <4001100 71>, <3994200 70>, <3988000 69>, <3982000 68>, <3976300 67>, <3968300 66>, <3961100 65>, <3953000 64>, <3945200 63>, <3935300 62>, <3922700 61>, <3908700 60>, <3896700 59>, <3887100 58>, <3878700 57>, <3870600 56>, <3864100 55>, <3858800 54>, <3853600 53>, <3847600 52>, <3843300 51>, <3838300 50>, <3833200 49>, <3829100 48>, <3825000 47>, <3821000 46>, <3816900 45>, <3813900 44>, <3810800 43>, <3807600 42>, <3802700 41>, <3799800 40>, <3797700 39>, <3795700 38>, <3793500 37>, <3790600 36>, <3788400 35>, <3785600 34>, <3783300 33>, <3780000 32>, <3775900 31>, <3771800 30>, <3768400 29>, <3765700 28>, <3761300 27>, <3756600 26>, <3752900 25>, <3749400 24>, <3745700 23>, <3743100 22>, <3739600 21>, <3734500 20>, <3728400 19>, <3722300 18>, <3717200 17>, <3711600 16>, <3703700 15>, <3696400 14>, <3693400 13>, <3692400 12>, <3691300 11>, <3690300 10>, <3687900 9>, <3682700 8>, <3662800 7>, <3622400 6>, <3569000 5>, <3495900 4>, <3386400 3>, <3167200 2>, <2803000 1>;
+-		ocv-capacity-table-2 =
+-			<4303000 100>, <4286800 99>, <4274600 98>, <4262300 97>, <4249200 96>, <4237100 95>, <4226800 94>, <4215500 93>, <4203600 92>, <4193300 91>, <4182200 90>, <4171900 89>, <4160700 88>, <4149700 87>, <4139300 86>, <4128300 85>, <4117200 84>, <4106000 83>, <4096900 82>, <4088400 81>, <4081700 80>, <4075200 79>, <4066000 78>, <4052000 77>, <4034800 76>, <4018400 75>, <4005100 74>, <3993900 73>, <3984800 72>, <3977800 71>, <3970000 70>, <3962500 69>, <3953500 68>, <3942300 67>, <3930500 66>, <3919500 65>, <3910000 64>, <3901600 63>, <3894100 62>, <3886300 61>, <3878900 60>, <3873200 59>, <3868200 58>, <3861500 57>, <3856000 56>, <3851700 55>, <3846000 54>, <3840600 53>, <3836400 52>, <3832300 51>, <3827300 50>, <3823200 49>, <3820100 48>, <3817000 47>, <3812000 46>, <3807900 45>, <3805800 44>, <3801900 43>, <3799800 42>, <3796600 41>, <3792800 40>, <3790700 39>, <3788500 38>, <3785300 37>, <3781300 36>, <3777400 35>, <3774100 34>, <3770300 33>, <3767000 32>, <3762900 31>, <3758800 30>, <3754800 29>, <3750700 28>, <3745600 27>, <3739200 26>, <3734500 25>, <3729600 24>, <3722600 23>, <3714700 22>, <3708600 21>, <3705000 20>, <3702400 19>, <3699400 18>, <3698000 17>, <3696300 16>, <3692100 15>, <3676700 14>, <3642400 13>, <3589800 12>, <3519600 11>, <3416300 10>, <3184600 9>, <2821000 8>, <2821000 7>, <2821000 6>, <2821000 5>, <2821000 4>, <2821000 3>, <2821000 2>, <2821000 1>;
+-		ocv-capacity-table-3 =
+-			<4271000 100>, <4250700 99>, <4235600 98>, <4223400 97>, <4211200 96>, <4199100 95>, <4188700 94>, <4176900 93>, <4167500 92>, <4156300 91>, <4145100 90>, <4134100 89>, <4123900 88>, <4113500 87>, <4102800 86>, <4094100 85>, <4087400 84>, <4081400 83>, <4071800 82>, <4058500 81>, <4042500 80>, <4024400 79>, <4008000 78>, <3995800 77>, <3984000 76>, <3974700 75>, <3967100 74>, <3959000 73>, <3950300 72>, <3940000 71>, <3930000 70>, <3920800 69>, <3911100 68>, <3902100 67>, <3894000 66>, <3887100 65>, <3881000 64>, <3874900 63>, <3868100 62>, <3861700 61>, <3856300 60>, <3852000 59>, <3847200 58>, <3841300 57>, <3837600 56>, <3833700 55>, <3829600 54>, <3825500 53>, <3819600 52>, <3817200 51>, <3812300 50>, <3810100 49>, <3807100 48>, <3803000 47>, <3800000 46>, <3795900 45>, <3793800 44>, <3789900 43>, <3788800 42>, <3786700 41>, <3783500 40>, <3779700 39>, <3777500 38>, <3774700 37>, <3772400 36>, <3769200 35>, <3764900 34>, <3760500 33>, <3757700 32>, <3752600 31>, <3747000 30>, <3740800 29>, <3736400 28>, <3729900 27>, <3721500 26>, <3714300 25>, <3709200 24>, <3707100 23>, <3704600 22>, <3702500 21>, <3701000 20>, <3696900 19>, <3687000 18>, <3658300 17>, <3609800 16>, <3545200 15>, <3452400 14>, <3279500 13>, <3104000 12>, <3104000 11>, <3104000 10>, <3104000 9>, <3104000 8>, <3104000 7>, <3104000 6>, <3104000 5>, <3104000 4>, <3104000 3>, <3104000 2>, <3104000 1>;
+-		ocv-capacity-table-4 =
+-			<4215000 100>, <4190500 99>, <4164100 98>, <4136800 97>, <4115000 96>, <4101000 95>, <4090100 94>, <4080500 93>, <4067900 92>, <4052200 91>, <4033800 90>, <4015700 89>, <3999500 88>, <3987500 87>, <3976500 86>, <3966800 85>, <3958800 84>, <3951400 83>, <3942900 82>, <3933700 81>, <3924200 80>, <3914400 79>, <3904800 78>, <3895500 77>, <3887400 76>, <3879200 75>, <3872100 74>, <3866500 73>, <3860900 72>, <3854800 71>, <3849200 70>, <3844100 69>, <3839000 68>, <3833900 67>, <3829500 66>, <3825400 65>, <3821300 64>, <3816600 63>, <3812900 62>, <3809100 61>, <3805800 60>, <3803500 59>, <3799900 58>, <3797400 57>, <3796200 56>, <3793500 55>, <3792200 54>, <3790200 53>, <3787300 52>, <3785200 51>, <3783100 50>, <3782000 49>, <3780000 48>, <3776000 47>, <3773000 46>, <3769900 45>, <3765900 44>, <3762700 43>, <3757600 42>, <3752600 41>, <3748400 40>, <3743300 39>, <3737900 38>, <3730600 37>, <3723100 36>, <3717800 35>, <3711900 34>, <3707000 33>, <3703200 32>, <3699400 31>, <3693000 30>, <3684600 29>, <3670800 28>, <3645600 27>, <3604200 26>, <3544500 25>, <3455200 24>, <3313800 23>, <3085000 22>, <3085000 21>, <3085000 20>, <3085000 19>, <3085000 18>, <3085000 17>, <3085000 16>, <3085000 15>, <3085000 14>, <3085000 13>, <3085000 12>, <3085000 11>, <3085000 10>, <3085000 9>, <3085000 8>, <3085000 7>, <3085000 6>, <3085000 5>, <3085000 4>, <3085000 3>, <3085000 2>, <3085000 1>;
+-	};
+-
+ 	bat_gm30: battery {
+ 		status = "disabled";
+ 		compatible = "mediatek,bat_gm30";
+diff --git a/drivers/mfd/mt6397-core.c b/drivers/mfd/mt6397-core.c
+index 8fb0767a9..c62c7c8f1 100644
+--- a/drivers/mfd/mt6397-core.c
++++ b/drivers/mfd/mt6397-core.c
+@@ -257,10 +257,6 @@ static const struct mfd_cell mt6359_devs[] = {
+ 		.num_resources = ARRAY_SIZE(mt6359_accdet_resources),
+ 		.resources = mt6359_accdet_resources,
+ 	},
+-	{
+-		.name = "mt6359-gauge",
+-		.of_compatible = "mediatek,mt6359-gauge",
+-	},
+ 	{
+ 		.name = "mt6359-pwrc",
+ 		.of_compatible = "mediatek,mt6359-pwrc",
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index c766927e8..b89ef40df 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -705,16 +705,6 @@ config CHARGER_MP2629
+ 	  Battery charger. This driver provides Battery charger power management
+ 	  functions on the systems.
+ 
+-config MT6359_GAUGE
+-	tristate "MediaTek MT6359 PMIC fuel gauge"
+-	depends on MFD_MT6397
+-	depends on IIO
+-	help
+-	  Read the MT6359 FGADC coulomb counter and battery voltage (via
+-	  the PMIC AUXADC IIO provider) and report an OCV-based capacity.
+-	  The driver is read-only: the gauge is initialized by the firmware
+-	  handoff and is never reconfigured from Linux.
+-
+ config CHARGER_MT6360
+ 	tristate "Mediatek MT6360 Charger Driver"
+ 	depends on MFD_MT6360
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index 85451aa89..f3c0d1006 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -93,7 +93,6 @@ obj-$(CONFIG_CHARGER_MAX8997)	+= max8997_charger.o
+ obj-$(CONFIG_CHARGER_MAX8998)	+= max8998_charger.o
+ obj-$(CONFIG_CHARGER_MP2629)	+= mp2629_charger.o
+ obj-$(CONFIG_CHARGER_MT6360)	+= mt6360_charger.o
+-obj-$(CONFIG_MT6359_GAUGE)		+= mt6359-gauge.o
+ obj-$(CONFIG_CHARGER_MT6370)	+= mt6370-charger.o
+ obj-$(CONFIG_CHARGER_QCOM_SMBB)	+= qcom_smbb.o
+ obj-$(CONFIG_BATTERY_PM8916_BMS_VM)	+= pm8916_bms_vm.o
+diff --git a/drivers/power/supply/mt6359-gauge.c b/drivers/power/supply/mt6359-gauge.c
+deleted file mode 100644
+index 9c2ea837c..000000000
+--- a/drivers/power/supply/mt6359-gauge.c
++++ /dev/null
+@@ -1,368 +0,0 @@
+-// SPDX-License-Identifier: GPL-2.0
+-/*
+- * MediaTek MT6359 PMIC fuel gauge (read-only).
+- *
+- * The MT6359 FGADC is left initialized and running by the firmware
+- * handoff (verified on ruby: CON0=0x2359, CON1=0x0030, CAR counting), so
+- * this driver never configures the gauge.  It samples the battery voltage
+- * through the mainline PMIC AUXADC IIO provider, reads the NCAR coulomb
+- * counter for CURRENT_NOW and maps voltage to capacity with the mainline
+- * power-supply OCV helpers and the vendor battery profile (five
+- * temperature tables, T0=50C .. T4=-10C; 100% point per table row 0).
+- *
+- * Capacity anchors follow the vendor battery properties: KEEP_100=1
+- * (hold 100% until the OCV estimate drops below 99) and the shutdown
+- * gauge voltage 3.4 V (snap to 0%).
+- */
+-
+-#include <linux/iio/consumer.h>
+-#include <linux/jiffies.h>
+-#include <linux/math64.h>
+-#include <linux/minmax.h>
+-#include <linux/module.h>
+-#include <linux/mutex.h>
+-#include <linux/of.h>
+-#include <linux/platform_device.h>
+-#include <linux/power_supply.h>
+-#include <linux/property.h>
+-#include <linux/regmap.h>
+-
+-/* vendor: include/linux/mfd/mt6359p/registers.h:542,555,556 */
+-#define MT6359_FGADC_CAR_CON0		0x0d16
+-#define MT6359_FGADC_CAR_CON1		0x0d18
+-#define MT6359_FGADC_NCAR_CON0		0x0d24
+-#define MT6359_FGADC_NCAR_CON1		0x0d26
+-
+-/*
+- * Battery voltage in uV from the BATADC (IIO channel 0) raw code.
+- * The channel scale is VREF 1800 mV times the R_VAL_TEMP_3 divider 3.5
+- * (vendor stores it as 35/10) over the 15-bit full scale:
+- *   mV = raw * 1800 * 35 / (32768 * 10)
+- * as in the vendor REG_to_MV_value() (vendor mt6359-gauge.c:352-363,
+- * 407-411).  The IMP3 channel (id 12) is not the plain battery voltage.
+- */
+-#define MT6359_GAUGE_VBAT_UV(reg) \
+-	((u64)(reg) * 6300ULL * 1000ULL / 32768ULL)
+-
+-/*
+- * NCAR raw -> 0.1 mAh units: the vendor applies CHARGE_LSB 85 per
+- * 0.1 mAh (UNIT_CHARGE, vendor mt6359-gauge.c:33,689-706).
+- */
+-#define MT6359_GAUGE_NCAR_UNIT(raw) \
+-	DIV_ROUND_CLOSEST_ULL((u64)(raw) * 85ULL, 100000ULL)
+-
+-/* 0.1 mAh = 0.36 C, i.e. 360000 uA*s per unit */
+-#define MT6359_GAUGE_UA_PER_UNIT_S	360000ULL
+-
+-/* vendor mt6877_battery_prop.dtsi: SHUTDOWN_GAUGE0_VOLTAGE=34000 (0.1mV) */
+-#define MT6359_GAUGE_SHUTDOWN_UV	3400000
+-/* vendor mt6877_battery_prop.dtsi: KEEP_100_PERCENT=1 */
+-#define MT6359_GAUGE_KEEP_100		1
+-/* Table temperature used until the vendor NTC decode is calibrated. */
+-#define MT6359_GAUGE_OCV_TEMP		25
+-
+-struct mt6359_gauge {
+-	struct device *dev;
+-	struct regmap *regmap;
+-	struct iio_channel *chan_vbat;
+-	struct power_supply *psy;
+-	struct power_supply_battery_info *binfo;
+-	/* Coulomb counter state, protected by lock */
+-	struct mutex lock;
+-	s64 last_ncar;			/* 0.1 mAh, vendor sign */
+-	unsigned long last_jiffies;
+-	int cur_ua;
+-	bool full_latched;
+-};
+-
+-static int mt6359_gauge_read_vbat_uv(struct mt6359_gauge *g, int *uv)
+-{
+-	int raw, ret;
+-
+-	ret = iio_read_channel_raw(g->chan_vbat, &raw);
+-	if (ret < 0)
+-		return ret;
+-	if (raw <= 0 || raw > 0x7fff)
+-		return -ERANGE;
+-
+-	*uv = (int)MT6359_GAUGE_VBAT_UV(raw);
+-	return 0;
+-}
+-
+-static int mt6359_gauge_read_ncar(struct mt6359_gauge *g, s64 *units)
+-{
+-	u32 lo, hi, mag;
+-	s64 val;
+-	int ret;
+-
+-	ret = regmap_read(g->regmap, MT6359_FGADC_NCAR_CON0, &lo);
+-	if (ret)
+-		return ret;
+-	ret = regmap_read(g->regmap, MT6359_FGADC_NCAR_CON1, &hi);
+-	if (ret)
+-		return ret;
+-
+-	mag = (lo & 0xffff) | ((hi & 0x7fff) << 16);
+-	/* vendor sign encoding (mt6359_gauge.c:670-706) */
+-	if (hi & BIT(15))
+-		val = -(s64)(0x7fffffff - mag);
+-	else
+-		val = mag;
+-
+-	if (val < 0)
+-		*units = -(s64)MT6359_GAUGE_NCAR_UNIT(-val);
+-	else
+-		*units = (s64)MT6359_GAUGE_NCAR_UNIT(val);
+-	return 0;
+-}
+-
+-static int mt6359_gauge_get_current_ua(struct mt6359_gauge *g, int *ua)
+-{
+-	unsigned long now = jiffies, dt;
+-	s64 units, delta;
+-	int ret;
+-
+-	mutex_lock(&g->lock);
+-	ret = mt6359_gauge_read_ncar(g, &units);
+-	if (ret)
+-		goto out;
+-
+-	if (g->last_jiffies) {
+-		dt = now - g->last_jiffies;
+-		if (dt >= msecs_to_jiffies(5000)) {
+-			delta = units - g->last_ncar;
+-			dt = max(dt, 1UL);
+-			g->cur_ua = (int)clamp_t(s64,
+-					div_s64(delta * 1000 * (s64)MT6359_GAUGE_UA_PER_UNIT_S,
+-						(s64)jiffies_to_msecs(dt)),
+-					-10000000LL, 10000000LL);
+-			g->last_ncar = units;
+-			g->last_jiffies = now;
+-		}
+-	} else {
+-		g->last_ncar = units;
+-		g->last_jiffies = now;
+-	}
+-
+-	*ua = g->cur_ua;
+-out:
+-	mutex_unlock(&g->lock);
+-	return ret;
+-}
+-
+-static int mt6359_gauge_status(struct mt6359_gauge *g)
+-{
+-	union power_supply_propval val = { };
+-	int ret;
+-
+-	ret = power_supply_get_property_from_supplier(g->psy,
+-						      POWER_SUPPLY_PROP_STATUS,
+-						      &val);
+-	if (ret)
+-		return POWER_SUPPLY_STATUS_UNKNOWN;
+-
+-	switch (val.intval) {
+-	case POWER_SUPPLY_STATUS_CHARGING:
+-		return POWER_SUPPLY_STATUS_CHARGING;
+-	case POWER_SUPPLY_STATUS_FULL:
+-		return POWER_SUPPLY_STATUS_FULL;
+-	default:
+-		return POWER_SUPPLY_STATUS_DISCHARGING;
+-	}
+-}
+-
+-static int mt6359_gauge_ocv_capacity(struct mt6359_gauge *g, int uv,
+-				     const struct power_supply_battery_ocv_table **tbl,
+-				     int *tbl_len)
+-{
+-	const struct power_supply_battery_ocv_table *table;
+-	int len = 0;
+-
+-	if (!g->binfo || !g->binfo->ocv_table[0])
+-		return -ENODATA;
+-
+-	table = power_supply_find_ocv2cap_table(g->binfo,
+-						MT6359_GAUGE_OCV_TEMP, &len);
+-	if (!table)
+-		return -ENODATA;
+-
+-	if (tbl)
+-		*tbl = table;
+-	if (tbl_len)
+-		*tbl_len = len;
+-
+-	return power_supply_ocv2cap_simple(table, len, uv);
+-}
+-
+-static int mt6359_gauge_capacity(struct mt6359_gauge *g, int status)
+-{
+-	const struct power_supply_battery_ocv_table *table = NULL;
+-	int uv, cap, ret;
+-
+-	ret = mt6359_gauge_read_vbat_uv(g, &uv);
+-	if (ret)
+-		return ret;
+-
+-	cap = mt6359_gauge_ocv_capacity(g, uv, &table, NULL);
+-	if (cap < 0)
+-		return cap;
+-
+-	if (MT6359_GAUGE_KEEP_100) {
+-		/* vendor KEEP_100: latch at the table 100% point while full */
+-		mutex_lock(&g->lock);
+-		if (status == POWER_SUPPLY_STATUS_FULL && table &&
+-		    uv >= table[0].ocv)
+-			g->full_latched = true;
+-		if (g->full_latched) {
+-			mutex_unlock(&g->lock);
+-			if (cap >= 99)
+-				return 100;
+-			mutex_lock(&g->lock);
+-			g->full_latched = false;
+-		}
+-		mutex_unlock(&g->lock);
+-	}
+-
+-	/* vendor SHUTDOWN_GAUGE0_VOLTAGE: 0% anchor */
+-	if (uv <= MT6359_GAUGE_SHUTDOWN_UV)
+-		return 0;
+-
+-	return cap;
+-}
+-
+-static int mt6359_gauge_get_property(struct power_supply *psy,
+-				     enum power_supply_property psp,
+-				     union power_supply_propval *val)
+-{
+-	struct mt6359_gauge *g = power_supply_get_drvdata(psy);
+-	int status, ret, ua;
+-
+-	switch (psp) {
+-	case POWER_SUPPLY_PROP_PRESENT:
+-		val->intval = 1;
+-		return 0;
+-	case POWER_SUPPLY_PROP_STATUS:
+-		val->intval = mt6359_gauge_status(g);
+-		return 0;
+-	case POWER_SUPPLY_PROP_VOLTAGE_NOW: {
+-		int uv;
+-
+-		ret = mt6359_gauge_read_vbat_uv(g, &uv);
+-		if (ret)
+-			return ret;
+-		val->intval = uv;
+-		return 0;
+-	}
+-	case POWER_SUPPLY_PROP_CURRENT_NOW:
+-		ret = mt6359_gauge_get_current_ua(g, &ua);
+-		if (ret)
+-			return ret;
+-		val->intval = ua;
+-		return 0;
+-	case POWER_SUPPLY_PROP_CAPACITY:
+-		status = mt6359_gauge_status(g);
+-		ret = mt6359_gauge_capacity(g, status);
+-		if (ret < 0)
+-			return ret;
+-		val->intval = clamp(ret, 0, 100);
+-		return 0;
+-	case POWER_SUPPLY_PROP_TECHNOLOGY:
+-		val->intval = g->binfo ? g->binfo->technology
+-				       : POWER_SUPPLY_TECHNOLOGY_LION;
+-		return 0;
+-	case POWER_SUPPLY_PROP_HEALTH:
+-		val->intval = POWER_SUPPLY_HEALTH_GOOD;
+-		return 0;
+-	default:
+-		return -EINVAL;
+-	}
+-}
+-
+-static const enum power_supply_property mt6359_gauge_props[] = {
+-	POWER_SUPPLY_PROP_PRESENT,
+-	POWER_SUPPLY_PROP_STATUS,
+-	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+-	POWER_SUPPLY_PROP_CURRENT_NOW,
+-	POWER_SUPPLY_PROP_CAPACITY,
+-	POWER_SUPPLY_PROP_TECHNOLOGY,
+-	POWER_SUPPLY_PROP_HEALTH,
+-};
+-
+-static const struct power_supply_desc mt6359_gauge_desc = {
+-	.name		= "mt6359-gauge",
+-	.type		= POWER_SUPPLY_TYPE_BATTERY,
+-	.properties	= mt6359_gauge_props,
+-	.num_properties	= ARRAY_SIZE(mt6359_gauge_props),
+-	.get_property	= mt6359_gauge_get_property,
+-};
+-
+-static int mt6359_gauge_probe(struct platform_device *pdev)
+-{
+-	struct power_supply_config psy_cfg = { };
+-	struct mt6359_gauge *g;
+-	u32 car0, car1;
+-	int ret;
+-
+-	g = devm_kzalloc(&pdev->dev, sizeof(*g), GFP_KERNEL);
+-	if (!g)
+-		return -ENOMEM;
+-
+-	g->dev = &pdev->dev;
+-	/*
+-	 * Under the SoC PMIC wrapper the regmap lives on the pwrap device,
+-	 * i.e. the parent of the mt6397 MFD (grandparent here); the MFD
+-	 * itself creates no regmap (see mt6359-auxadc.c probe comment).
+-	 */
+-	g->regmap = dev_get_regmap(g->dev->parent, NULL);
+-	if (!g->regmap && g->dev->parent && g->dev->parent->parent)
+-		g->regmap = dev_get_regmap(g->dev->parent->parent, NULL);
+-	if (!g->regmap)
+-		return dev_err_probe(g->dev, -ENODEV, "no parent regmap\n");
+-
+-	mutex_init(&g->lock);
+-
+-	g->chan_vbat = devm_iio_channel_get(g->dev, "voltage");
+-	if (IS_ERR(g->chan_vbat))
+-		return dev_err_probe(g->dev, PTR_ERR(g->chan_vbat),
+-				     "no voltage channel\n");
+-
+-	psy_cfg.drv_data = g;
+-	psy_cfg.fwnode = dev_fwnode(g->dev);
+-	g->psy = devm_power_supply_register(g->dev, &mt6359_gauge_desc,
+-					    &psy_cfg);
+-	if (IS_ERR(g->psy))
+-		return dev_err_probe(g->dev, PTR_ERR(g->psy),
+-				     "failed to register power supply\n");
+-
+-	ret = power_supply_get_battery_info(g->psy, &g->binfo);
+-	if (ret) {
+-		dev_warn(g->dev, "no usable monitored-battery profile (%d), capacity disabled\n",
+-			 ret);
+-		g->binfo = NULL;
+-	}
+-
+-	if (!regmap_read(g->regmap, MT6359_FGADC_CAR_CON0, &car0) &&
+-	    !regmap_read(g->regmap, MT6359_FGADC_CAR_CON1, &car1))
+-		dev_info(g->dev, "FGADC car=%08x (read-only)\n",
+-			 (car1 << 16) | (car0 & 0xffff));
+-
+-	return 0;
+-}
+-
+-static const struct of_device_id mt6359_gauge_of_match[] = {
+-	{ .compatible = "mediatek,mt6359-gauge" },
+-	{ }
+-};
+-MODULE_DEVICE_TABLE(of, mt6359_gauge_of_match);
+-
+-static struct platform_driver mt6359_gauge_driver = {
+-	.probe = mt6359_gauge_probe,
+-	.driver = {
+-		.name = "mt6359-gauge",
+-		.of_match_table = mt6359_gauge_of_match,
+-	},
+-};
+-module_platform_driver(mt6359_gauge_driver);
+-
+-MODULE_DESCRIPTION("MediaTek MT6359 PMIC fuel gauge (read-only)");
+-MODULE_LICENSE("GPL");
+-- 
+2.53.0
+

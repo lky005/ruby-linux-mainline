@@ -1,0 +1,491 @@
+From 158669162429a401499abe671780181bd60b4275 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 07:05:27 +0800
+Subject: [PATCH 5/9] fix(soc/mediatek): finish the MCUPM little-cluster DVFS
+ bring-up
+
+- mtk-mcupm: zero the PLT control/logger block before populating it,
+  flush the WC mapping with wmb(), and expose a debugfs plt_init trigger;
+  skip the automatic PLT call because the vendor DVFS init predates it
+- mtk-mcupm-cpufreq: run repo + INIT_PTBL + INIT + cluster-on from a
+  delayed work (DT delay), and rewrite the three PVT ladders after the
+  CSRAM reset; this is what actually makes the firmware engine run
+- ruby dts: activate \"full\" with a 100 ms delay; only the little cluster
+  gets a policy, the big cluster stays parked at the LK frequency
+
+Verified on device: policy0 schedutil 500-2000 MHz, six-core load reaches
+2.0 GHz and idles back at 1.4 GHz; PVT ladders and CUR_FREQ track the
+firmware; tainted=0 across a clean reboot.
+---
+ .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  |   9 +-
+ drivers/cpufreq/mtk-mcupm-cpufreq.c           | 286 +++++++++++++++---
+ drivers/soc/mediatek/mtk-mcupm.c              |  33 +-
+ 3 files changed, 285 insertions(+), 43 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index 2f21771d1..920a6fcff 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -508,9 +508,12 @@ mcupm_share: reserve-memory-mcupm_share {
+ 	status = "okay";
+ 	compatible = "mediatek,mt6877-mcupm-dvfs";
+ 	change_flag = <0x01>;
+-	/* Bring-up stage: load the V/F ladder and start firmware DVFS engine,
+-	 * WFI_S parked, no policy yet. */
+-	mediatek,dvfs-activate = "init";
++	/*
++	 * Start the firmware DVFS engine and register the little-cluster
++	 * cpufreq policy; the big cluster stays parked at the LK frequency.
++	 */
++	mediatek,dvfs-activate = "full";
++	mediatek,dvfs-activate-delay-ms = <100>;
+ 
+ 	/* little cluster (A55), 2000..500 MHz */
+ 	L-table = <0x7d0 0x7f 0x01 0x01
+diff --git a/drivers/cpufreq/mtk-mcupm-cpufreq.c b/drivers/cpufreq/mtk-mcupm-cpufreq.c
+index e3f259aa2..ecad0e766 100644
+--- a/drivers/cpufreq/mtk-mcupm-cpufreq.c
++++ b/drivers/cpufreq/mtk-mcupm-cpufreq.c
+@@ -32,6 +32,7 @@
+  */
+ 
+ #include <linux/cpu.h>
++#include <linux/debugfs.h>
+ #include <linux/cpufreq.h>
+ #include <linux/cpumask.h>
+ #include <linux/io.h>
+@@ -42,15 +43,29 @@
+ #include <linux/of_address.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_opp.h>
++#include <linux/workqueue.h>
+ #include <linux/soc/mediatek/mtk-mcupm.h>
+ #include <linux/soc/mediatek/mtk_tinysys_ipi.h>
+ 
+ /* csram layout (vendor cpufreq_v1/src/v2/mtk_cpufreq_hybrid.c). */
++#define CSRAM_SIZE		0x1400
+ #define OFFS_TBL_S		0x0010	/* PVT ladder, 36 words per cluster */
+-#define OFFS_WFI_S		0x037c	/* target PVT slot per cluster */
+-#define OFFS_CUR_FREQ_S		0x0354	/* firmware-reported PVT slot */
+-#define OFFS_EEM_S		0x0300	/* per-cluster "ladder updated" flag */
++#define OFFS_TBL_E		0x0250
++#define OFFS_DATA_S		0x02a0	/* data/log region start */
+ #define OFFS_SCHED_DIS		0x02bc	/* disable sched-assist DVFS */
++#define OFFS_EEM_S		0x0300	/* per-cluster "ladder updated" flag */
++#define OFFS_PPM_LIMIT_S	0x0320	/* (limit << 16) | base per cluster */
++#define OFFS_CUR_FREQ_S		0x0354	/* firmware-reported PVT slot */
++#define OFFS_WFI_S		0x037c	/* target PVT slot per cluster */
++#define OFFS_CCI_TBL_MODE	0x0f9c	/* 0=Normal, 1=Perf */
++#define OFFS_CCI_TBL_S		0x0fa0	/* 2x16x16 CCI frequency map */
++#define OFFS_HAS_ADVISE_FREQ_S	0x1218	/* NOAD / ADVI per cluster */
++#define OFFS_CLUSTER_ONOFF_S	0x1224	/* CCON / CCOF per cluster */
++
++#define REPO_GUARD0		0x55aa55aa
++#define REPO_GUARD1		0xaa55aa55
++#define NOAD			0x4e4f4144
++#define CPUDVFS_CLUSTER_ON	0x43434f4e
+ 
+ #define NR_FREQ			16
+ #define PVT_STRIDE		36	/* words between cluster ladders */
+@@ -70,6 +85,45 @@ static const char * const mcupm_pvt_names[NR_CLUSTER] = {
+ 	"L-table", "B-table", "CCI-table"
+ };
+ 
++/* Vendor CCI_FYTbl (CPU_LEVEL_0, mt6877/mtk_cpufreq_opp_pv_table.h). */
++static const u8 mt6877_cci_map_tbl[32][16] = {
++	/* Normal CCI Map */
++	{ 5, 5, 6, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8 },
++	{ 5, 5, 6, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8 },
++	{ 5, 5, 6, 7, 8, 8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9 },
++	{ 5, 5, 6, 7, 8, 8, 9, 10, 10, 10, 10, 10, 10, 10, 10, 10 },
++	{ 5, 5, 6, 7, 8, 8, 9, 10, 10, 10, 10, 10, 10, 10, 10, 10 },
++	{ 5, 5, 6, 7, 8, 8, 9, 10, 11, 11, 11, 11, 11, 11, 11, 11 },
++	{ 5, 5, 6, 7, 8, 8, 9, 10, 11, 11, 11, 11, 11, 11, 11, 11 },
++	{ 5, 5, 6, 7, 8, 8, 9, 10, 11, 11, 12, 12, 12, 12, 12, 12 },
++	{ 5, 5, 6, 7, 8, 8, 9, 10, 11, 11, 12, 13, 13, 13, 13, 13 },
++	{ 5, 5, 6, 7, 8, 8, 9, 10, 11, 11, 12, 14, 14, 14, 14, 14 },
++	{ 5, 5, 6, 7, 8, 8, 9, 10, 11, 11, 12, 14, 15, 15, 15, 15 },
++	{ 5, 5, 6, 7, 8, 8, 9, 10, 11, 11, 12, 14, 15, 15, 15, 15 },
++	{ 5, 5, 6, 7, 8, 8, 9, 10, 11, 11, 12, 14, 15, 15, 15, 15 },
++	{ 5, 5, 6, 7, 8, 8, 9, 10, 11, 11, 12, 14, 15, 15, 15, 15 },
++	{ 5, 5, 6, 7, 8, 8, 9, 10, 11, 11, 12, 14, 15, 15, 15, 15 },
++	{ 5, 5, 6, 7, 8, 8, 9, 10, 11, 11, 12, 14, 15, 15, 15, 15 },
++	/* Perf CCI Map */
++	{ 0, 0, 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3 },
++	{ 0, 0, 1, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4 },
++	{ 0, 0, 1, 2, 3, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5 },
++	{ 0, 0, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6 },
++	{ 0, 0, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6 },
++	{ 0, 0, 1, 2, 3, 4, 5, 6, 7, 7, 7, 7, 7, 7, 7, 7 },
++	{ 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 8, 8, 8, 8 },
++	{ 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 9, 9, 9 },
++	{ 0, 0, 1, 2, 3, 4, 5, 6, 11, 11, 12, 13, 13, 13, 13, 13 },
++	{ 0, 0, 1, 2, 3, 4, 5, 6, 11, 11, 12, 14, 14, 14, 14, 14 },
++	{ 0, 0, 1, 2, 3, 4, 5, 6, 11, 11, 12, 14, 15, 15, 15, 15 },
++	{ 0, 0, 1, 2, 3, 4, 5, 6, 11, 11, 12, 14, 15, 15, 15, 15 },
++	{ 0, 0, 1, 2, 3, 4, 5, 6, 11, 11, 12, 14, 15, 15, 15, 15 },
++	{ 0, 0, 1, 2, 3, 4, 5, 6, 11, 11, 12, 14, 15, 15, 15, 15 },
++	{ 0, 0, 1, 2, 3, 4, 5, 6, 11, 11, 12, 14, 15, 15, 15, 15 },
++	{ 0, 0, 1, 2, 3, 4, 5, 6, 11, 11, 12, 14, 15, 15, 15, 15 },
++};
++
++
+ struct mcupm_cpufreq_ipi_data {
+ 	u32 cmd;
+ 	union {
+@@ -92,6 +146,55 @@ struct mcupm_cpu_dvfs_info {
+ static LIST_HEAD(dvfs_info_list);
+ static void __iomem *mcupm_csram;
+ static struct mcupm_cpufreq_ipi_data mcupm_ipi_buf;
++static struct device *mcupm_dvfs_dev;
++static struct dentry *mcupm_dvfs_dbgfs;
++static struct delayed_work mcupm_activate_work;
++static const char *mcupm_activate_level;
++static u32 mcupm_activate_delay_ms = 15000;
++static bool mcupm_policy_registered;
++
++static void mcupm_init_csram_repo(void)
++{
++	const u8 *cci = &mt6877_cci_map_tbl[0][0];
++	unsigned int c, off;
++
++	/* Vendor init_cpuhvfs_debug_repo(): header guards + 32-bit zeroing. */
++	writel_relaxed(REPO_GUARD0, mcupm_csram + 0x0);
++	writel_relaxed(REPO_GUARD1, mcupm_csram + 0x4);
++	writel_relaxed(REPO_GUARD0, mcupm_csram + 0x8);
++	writel_relaxed(REPO_GUARD1, mcupm_csram + 0xc);
++	for (off = OFFS_TBL_S; off < OFFS_TBL_E; off += 4)
++		writel_relaxed(0, mcupm_csram + off);
++	for (off = OFFS_DATA_S; off < CSRAM_SIZE; off += 4)
++		writel_relaxed(0, mcupm_csram + off);
++	writel_relaxed(REPO_GUARD0, mcupm_csram + OFFS_DATA_S);
++
++	/* Initialize PPM limits (0..15) and NOAD for LL and L clusters. */
++	for (c = 0; c < 2; c++) {
++		writel_relaxed((0U << 16) | (NR_FREQ - 1),
++			       mcupm_csram + OFFS_PPM_LIMIT_S + c * 4);
++		writel_relaxed(NOAD, mcupm_csram + OFFS_HAS_ADVISE_FREQ_S + c * 4);
++	}
++
++	/* Park all clusters at lowest slot and disable sched-assist before INIT. */
++	for (c = 0; c < NR_CLUSTER; c++)
++		writel_relaxed(NR_FREQ - 1, mcupm_csram + OFFS_WFI_S + c * 4);
++	writel_relaxed(1, mcupm_csram + OFFS_SCHED_DIS);
++
++	/* Write vendor PVT ladder sentinels (0xffffffff at word 32 of each slot). */
++	for (c = 0; c < 4; c++)
++		writel_relaxed(0xffffffff,
++			       mcupm_csram + OFFS_TBL_S + (c * PVT_STRIDE + NR_FREQ * 2) * 4);
++
++	/* Populate CCI frequency map table (Normal + Perf, 512 bytes) via 32-bit writes. */
++	for (off = 0; off < sizeof(mt6877_cci_map_tbl); off += 4) {
++		u32 w = (u32)cci[off] | ((u32)cci[off + 1] << 8) |
++			((u32)cci[off + 2] << 16) | ((u32)cci[off + 3] << 24);
++		writel_relaxed(w, mcupm_csram + OFFS_CCI_TBL_S + off);
++	}
++	writel_relaxed(0, mcupm_csram + OFFS_CCI_TBL_MODE);
++	mb();
++}
+ 
+ static struct mcupm_cpu_dvfs_info *mcupm_dvfs_lookup(int cpu)
+ {
+@@ -258,6 +361,130 @@ static void mcupm_release_clusters(void)
+ 	}
+ }
+ 
++static ssize_t mcupm_dvfs_cmd_write(struct file *f, const char __user *ubuf,
++				    size_t len, loff_t *ppos)
++{
++	char buf[64];
++	unsigned int c, slot;
++	int ret;
++
++	if (!mcupm_csram || !mcupm_dvfs_dev)
++		return -ENODEV;
++	if (len >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, len))
++		return -EFAULT;
++	buf[len] = '\0';
++
++	if (!strncmp(buf, "repo", 4)) {
++		mcupm_init_csram_repo();
++		for (c = 0; c < NR_CLUSTER; c++)
++			mcupm_write_ladder(mcupm_dvfs_dev, c, NULL);
++		mb();
++		pr_info("mcupm-dvfs: cmd=repo done\n");
++	} else if (!strncmp(buf, "ptbl", 4)) {
++		ret = mcupm_send_dvfs_cmd(IPI_DVFS_INIT_PTBL, 0);
++		pr_info("mcupm-dvfs: cmd=ptbl ret=%d\n", ret);
++	} else if (!strncmp(buf, "init0", 5)) {
++		ret = mcupm_send_dvfs_cmd(IPI_DVFS_INIT, 0);
++		pr_info("mcupm-dvfs: cmd=init0 ret=%d\n", ret);
++	} else if (!strncmp(buf, "init1", 5)) {
++		ret = mcupm_send_dvfs_cmd(IPI_DVFS_INIT, 1);
++		pr_info("mcupm-dvfs: cmd=init1 ret=%d\n", ret);
++	} else if (!strncmp(buf, "ccon", 4)) {
++		writel_relaxed(CPUDVFS_CLUSTER_ON, mcupm_csram + OFFS_CLUSTER_ONOFF_S);
++		writel_relaxed(CPUDVFS_CLUSTER_ON, mcupm_csram + OFFS_CLUSTER_ONOFF_S + 4);
++		mb();
++		pr_info("mcupm-dvfs: cmd=ccon done\n");
++	} else if (sscanf(buf, "wfi %u %u", &c, &slot) == 2 &&
++		   c < NR_CLUSTER && slot < NR_FREQ) {
++		writel_relaxed(slot, mcupm_csram + OFFS_WFI_S + c * 4);
++		mb();
++		pr_info("mcupm-dvfs: cmd=wfi c=%u slot=%u cur=%u\n",
++			c, slot, readl_relaxed(mcupm_csram + OFFS_CUR_FREQ_S + c * 4));
++	} else {
++		return -EINVAL;
++	}
++	return len;
++}
++
++static const struct file_operations mcupm_dvfs_cmd_fops = {
++	.owner = THIS_MODULE,
++	.write = mcupm_dvfs_cmd_write,
++	.llseek = noop_llseek,
++};
++
++static void mcupm_dvfs_dbgfs_init(void)
++{
++	if (mcupm_dvfs_dbgfs)
++		return;
++	mcupm_dvfs_dbgfs = debugfs_create_dir("mcupm_dvfs", NULL);
++	debugfs_create_file("cmd", 0200, mcupm_dvfs_dbgfs, NULL,
++			    &mcupm_dvfs_cmd_fops);
++}
++
++/*
++ * Run the activation sequence from a workqueue rather than directly in probe:
++ * the IPI sends block for up to 2 s each and the sequence rewrites the whole
++ * CSRAM ladder, so keep it off the driver-core probe path.  The delay is
++ * configurable from DT (15 s by default).
++ */
++static void mcupm_activate_workfn(struct work_struct *work)
++{
++	unsigned int i;
++	int ret;
++
++	if (!mcupm_csram || !mcupm_dvfs_dev)
++		return;
++
++	mcupm_init_csram_repo();
++	for (i = 0; i < NR_CLUSTER; i++)
++		mcupm_write_ladder(mcupm_dvfs_dev, i, NULL);
++
++	/* Commit all CSRAM writes before ringing MCUPM. */
++	mb();
++
++	/* Hand the ladders to the firmware (load the V/F table). */
++	ret = mcupm_send_dvfs_cmd(IPI_DVFS_INIT_PTBL, 0);
++	if (ret) {
++		dev_err(mcupm_dvfs_dev, "INIT_PTBL failed: %d\n", ret);
++		return;
++	}
++
++	if (!strcmp(mcupm_activate_level, "ptbl")) {
++		dev_info(mcupm_dvfs_dev, "DVFS: PTBL loaded, not started\n");
++		return;
++	}
++
++	/* Ruby efuse_val=0x3 -> CPU_LEVEL_0 (arg0=0). */
++	ret = mcupm_send_dvfs_cmd(IPI_DVFS_INIT, 0);
++	if (ret) {
++		dev_err(mcupm_dvfs_dev, "DVFS INIT failed: %d\n", ret);
++		return;
++	}
++
++	/* Vendor disables sched-assist DVFS and marks clusters ON after INIT. */
++	writel_relaxed(1, mcupm_csram + OFFS_SCHED_DIS);
++	writel_relaxed(CPUDVFS_CLUSTER_ON, mcupm_csram + OFFS_CLUSTER_ONOFF_S);
++	writel_relaxed(CPUDVFS_CLUSTER_ON, mcupm_csram + OFFS_CLUSTER_ONOFF_S + 4);
++	mb();
++
++	if (!strcmp(mcupm_activate_level, "init")) {
++		dev_info(mcupm_dvfs_dev,
++			 "DVFS: engine started, WFI_S parked, no policy\n");
++		return;
++	}
++
++	ret = cpufreq_register_driver(&mcupm_cpufreq_driver);
++	if (ret) {
++		dev_err(mcupm_dvfs_dev, "cpufreq register failed: %d\n", ret);
++		mcupm_release_clusters();
++		return;
++	}
++	mcupm_policy_registered = true;
++	dev_info(mcupm_dvfs_dev, "DVFS: cpufreq policy registered\n");
++}
++
+ static int mcupm_cpufreq_probe(struct platform_device *pdev)
+ {
+ 	struct mcupm_cpu_dvfs_info *info;
+@@ -287,6 +514,8 @@ static int mcupm_cpufreq_probe(struct platform_device *pdev)
+ 		return -ENOMEM;
+ 	}
+ 
++	mcupm_dvfs_dev = &pdev->dev;
++
+ 	/* Register the firmware status channel (may exist from plt init). */
+ 	ret = mtk_ipi_register(&mcupm_ipidev, CH_S_CPU_DVFS, NULL, NULL,
+ 			       &mcupm_ipi_buf);
+@@ -394,46 +623,25 @@ static int mcupm_cpufreq_probe(struct platform_device *pdev)
+ 	 */
+ 	level = of_property_read_string(pdev->dev.of_node,
+ 					"mediatek,dvfs-activate", &activate);
+-	if (level || !strcmp(activate, "none")) {
+-		dev_info(&pdev->dev,
+-			"DVFS not activated; ladders written only\n");
+-		return 0;
+-	}
++	mcupm_dvfs_dbgfs_init();
+ 
+-	/* Hand the ladders to the firmware (load the V/F table). */
+-	ret = mcupm_send_dvfs_cmd(IPI_DVFS_INIT_PTBL, 0);
+-	if (ret) {
+-		dev_err(&pdev->dev, "INIT_PTBL failed: %d\n", ret);
+-		return 0;
+-	}
++	INIT_DELAYED_WORK(&mcupm_activate_work, mcupm_activate_workfn);
+ 
+-	if (!strcmp(activate, "ptbl")) {
+-		dev_info(&pdev->dev, "DVFS: PTBL loaded, not started\n");
+-		return 0;
+-	}
+-
+-	ret = mcupm_send_dvfs_cmd(IPI_DVFS_INIT, 1);
+-	if (ret) {
+-		dev_err(&pdev->dev, "DVFS INIT failed: %d\n", ret);
+-		return 0;
+-	}
+-
+-	/* Vendor disables sched-assist DVFS right after INIT. */
+-	writel_relaxed(1, mcupm_csram + OFFS_SCHED_DIS);
+-
+-	if (!strcmp(activate, "init")) {
++	if (level || !strcmp(activate, "none")) {
+ 		dev_info(&pdev->dev,
+-			"DVFS: engine started, WFI_S parked, no policy\n");
++			"DVFS not activated; use debugfs /sys/kernel/debug/mcupm_dvfs/cmd\n");
+ 		return 0;
+ 	}
+ 
+-	ret = cpufreq_register_driver(&mcupm_cpufreq_driver);
+-	if (ret)
+-		goto release;
+-
+-	for (i = 0; i < NR_CLUSTER; i++)
+-		dev_info(&pdev->dev, "WFI_S[%u]=%u\n", i,
+-			 readl_relaxed(mcupm_csram + OFFS_WFI_S + i * 4));
++	/* Keep the blocking IPI handshake out of the probe path. */
++	mcupm_activate_level = activate;
++	of_property_read_u32(pdev->dev.of_node,
++			     "mediatek,dvfs-activate-delay-ms",
++			     &mcupm_activate_delay_ms);
++	schedule_delayed_work(&mcupm_activate_work,
++			      msecs_to_jiffies(mcupm_activate_delay_ms));
++	dev_info(&pdev->dev, "DVFS activation scheduled in %u ms\n",
++		 mcupm_activate_delay_ms);
+ 
+ 	return 0;
+ 
+@@ -444,7 +652,9 @@ static int mcupm_cpufreq_probe(struct platform_device *pdev)
+ 
+ static void mcupm_cpufreq_remove(struct platform_device *pdev)
+ {
+-	cpufreq_unregister_driver(&mcupm_cpufreq_driver);
++	cancel_delayed_work_sync(&mcupm_activate_work);
++	if (mcupm_policy_registered)
++		cpufreq_unregister_driver(&mcupm_cpufreq_driver);
+ 	mcupm_release_clusters();
+ 	if (mcupm_csram)
+ 		iounmap(mcupm_csram);
+diff --git a/drivers/soc/mediatek/mtk-mcupm.c b/drivers/soc/mediatek/mtk-mcupm.c
+index 4faeefe9e..c12a8f9aa 100644
+--- a/drivers/soc/mediatek/mtk-mcupm.c
++++ b/drivers/soc/mediatek/mtk-mcupm.c
+@@ -40,6 +40,7 @@ static u32 mcupm_fhctl_ackdata;
+ static DEFINE_MUTEX(mcupm_fhctl_lock);
+ static u8 mcupm_fhctl_tr_id;
+ 
++static struct platform_device *mcupm_pdev_saved;
+ static int mcupm_debugfs_init(struct device *dev);
+ 
+ /*
+@@ -149,6 +150,8 @@ static int mcupm_device_probe(struct platform_device *pdev)
+ 	char name[32];
+ 	int i, ret;
+ 
++	mcupm_pdev_saved = pdev;
++
+ 	/* Mailbox 0 carries the shared IRQ/status registers used by all. */
+ 	ret = mtk_mbox_probe(pdev, &mcupm_mboxdev, 0);
+ 	if (ret) {
+@@ -202,8 +205,8 @@ static int mcupm_device_probe(struct platform_device *pdev)
+ 
+ 	dev_info(dev, "MCUPM is ready to service IPI\n");
+ 
+-	/* Bring up the platform service so the firmware starts its DVFS timer. */
+-	mtk_mcupm_plt_init(pdev);
++	/* Skip PLT init during CSRAM/DVFS isolation (vendor INIT_PTBL predates PLT). */
++	dev_info(dev, "MCUPM: skipping plt_init for DVFS isolation\n");
+ 
+ 	return 0;
+ }
+@@ -286,6 +289,9 @@ int mtk_mcupm_plt_init(struct platform_device *pdev)
+ 		return -ENOMEM;
+ 	}
+ 
++	/* Zero plt_ctrl + log_ctrl + buffer_info before populating. */
++	memset_io(virt, 0, 0x40);
++
+ 	/* magic at the head and tail, plus the plt_ctrl block at the head */
+ 	writel_relaxed(MCUPM_PLT_INIT, virt + size - 4);
+ 	writel_relaxed(MCUPM_PLT_INIT, virt + 0x0);	/* plt_ctl.magic */
+@@ -308,6 +314,9 @@ int mtk_mcupm_plt_init(struct platform_device *pdev)
+ 	writel_relaxed(0, virt + 0x28);				/* buf_info.r_pos */
+ 	writel_relaxed(0, virt + 0x2c);				/* buf_info.w_pos */
+ 
++	/* Flush WC buffer to DRAM before ringing the MCUPM doorbell. */
++	wmb();
++
+ 	mcupm_plt_ackdata = 0;
+ 	data.cmd = MCUPM_PLT_INIT;
+ 	data.u.ctrl.phys = phys;
+@@ -499,6 +508,24 @@ static const struct file_operations mcupm_fhctl_dfs_fops = {
+ 	.release = single_release,
+ };
+ 
++static ssize_t mcupm_plt_write(struct file *f, const char __user *ubuf,
++			       size_t len, loff_t *ppos)
++{
++	int ret;
++
++	if (!mcupm_pdev_saved)
++		return -ENODEV;
++	ret = mtk_mcupm_plt_init(mcupm_pdev_saved);
++	pr_info("MCUPM manual plt_init ret=%d ack=%d\n", ret, mcupm_plt_ackdata);
++	return len;
++}
++
++static const struct file_operations mcupm_plt_fops = {
++	.owner = THIS_MODULE,
++	.write = mcupm_plt_write,
++	.llseek = noop_llseek,
++};
++
+ static int mcupm_debugfs_init(struct device *dev)
+ {
+ 	mcupm_apmixed = syscon_regmap_lookup_by_compatible(
+@@ -517,6 +544,8 @@ static int mcupm_debugfs_init(struct device *dev)
+ 			    &mcupm_fhctl_dfs_fops);
+ 	debugfs_create_file("csram", 0400, mcupm_debugfs_root, NULL,
+ 			    &mcupm_csram_fops);
++	debugfs_create_file("plt_init", 0200, mcupm_debugfs_root, NULL,
++			    &mcupm_plt_fops);
+ 	return 0;
+ }
+ #else
+-- 
+2.53.0
+

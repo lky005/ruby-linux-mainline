@@ -1,0 +1,76 @@
+From 7f3c121519d06632781b7f2a1e2773161f484294 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 18:02:54 +0800
+Subject: [PATCH 6/7] memory: mtk-smi: add MT6877 SMI support
+
+Add the MT6877 SMI common and larb data: generation-2 SMI with gals
+clocks, the larb0/larb1 OSTD tables and the compatibles used by the
+display IOMMU path.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/memory/mtk-smi.c | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/drivers/memory/mtk-smi.c b/drivers/memory/mtk-smi.c
+index 3fd38a47f..6153c7297 100644
+--- a/drivers/memory/mtk-smi.c
++++ b/drivers/memory/mtk-smi.c
+@@ -291,6 +291,11 @@ static int mtk_smi_larb_config_port_gen2_general(struct device *dev)
+ 	return 0;
+ }
+ 
++static const u8 mtk_smi_larb_mt6877_ostd[][SMI_LARB_PORT_NR_MAX] = {
++	[0] = {0x2, 0x2, 0x30, 0x6, 0x30,},
++	[1] = {0x2, 0x18, 0x8, 0xc, 0x28, 0x2, 0x18,},
++};
++
+ static const u8 mtk_smi_larb_mt6893_ostd[][SMI_LARB_PORT_NR_MAX] = {
+ 	[0] = {0x2, 0x6, 0x2, 0x2, 0x2, 0x28, 0x18, 0x18, 0x1, 0x1, 0x1, 0x8,
+ 	       0x8, 0x1, 0x3f},
+@@ -506,6 +511,12 @@ static const struct mtk_smi_larb_gen mtk_smi_larb_mt6779 = {
+ 		/* DUMMY | IPU0 | IPU1 | CCU | MDLA */
+ };
+ 
++static const struct mtk_smi_larb_gen mtk_smi_larb_mt6877 = {
++	.config_port                = mtk_smi_larb_config_port_gen2_general,
++	.flags_general		    = MTK_SMI_FLAG_THRT_UPDATE | MTK_SMI_FLAG_SW_FLAG,
++	.ostd			    = mtk_smi_larb_mt6877_ostd,
++};
++
+ static const struct mtk_smi_larb_gen mtk_smi_larb_mt6893 = {
+ 	.config_port                = mtk_smi_larb_config_port_gen2_general,
+ 	.flags_general	            = MTK_SMI_FLAG_THRT_UPDATE | MTK_SMI_FLAG_SW_FLAG,
+@@ -558,6 +569,7 @@ static const struct of_device_id mtk_smi_larb_of_ids[] = {
+ 	{.compatible = "mediatek,mt2712-smi-larb", .data = &mtk_smi_larb_mt2712},
+ 	{.compatible = "mediatek,mt6779-smi-larb", .data = &mtk_smi_larb_mt6779},
+ 	{.compatible = "mediatek,mt6795-smi-larb", .data = &mtk_smi_larb_mt8173},
++	{.compatible = "mediatek,mt6877-smi-larb", .data = &mtk_smi_larb_mt6877},
+ 	{.compatible = "mediatek,mt6893-smi-larb", .data = &mtk_smi_larb_mt6893},
+ 	{.compatible = "mediatek,mt8167-smi-larb", .data = &mtk_smi_larb_mt8167},
+ 	{.compatible = "mediatek,mt8173-smi-larb", .data = &mtk_smi_larb_mt8173},
+@@ -784,6 +796,13 @@ static const struct mtk_smi_common_plat mtk_smi_common_mt6795 = {
+ 	.init     = mtk_smi_common_mt6795_init,
+ };
+ 
++static const struct mtk_smi_common_plat mtk_smi_common_mt6877 = {
++	.type     = MTK_SMI_GEN2,
++	.has_gals = true,
++	.bus_sel  = F_MMU1_LARB(1) | F_MMU1_LARB(2) | F_MMU1_LARB(5) |
++		    F_MMU1_LARB(6),
++};
++
+ static const struct mtk_smi_common_plat mtk_smi_common_mt6893 = {
+ 	.type     = MTK_SMI_GEN2,
+ 	.has_gals = true,
+@@ -853,6 +872,7 @@ static const struct of_device_id mtk_smi_common_of_ids[] = {
+ 	{.compatible = "mediatek,mt2712-smi-common", .data = &mtk_smi_common_gen2},
+ 	{.compatible = "mediatek,mt6779-smi-common", .data = &mtk_smi_common_mt6779},
+ 	{.compatible = "mediatek,mt6795-smi-common", .data = &mtk_smi_common_mt6795},
++	{.compatible = "mediatek,mt6877-smi-common", .data = &mtk_smi_common_mt6877},
+ 	{.compatible = "mediatek,mt6893-smi-common", .data = &mtk_smi_common_mt6893},
+ 	{.compatible = "mediatek,mt8167-smi-common", .data = &mtk_smi_common_gen2},
+ 	{.compatible = "mediatek,mt8173-smi-common", .data = &mtk_smi_common_gen2},
+-- 
+2.53.0
+

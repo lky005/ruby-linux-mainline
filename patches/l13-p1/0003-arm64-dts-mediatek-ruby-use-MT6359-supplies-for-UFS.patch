@@ -1,0 +1,64 @@
+From e2087f7e29b40944cd28e5d45ea7ad6e31a46913 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 17:05:30 +0800
+Subject: [PATCH 3/6] arm64: dts: mediatek: ruby: use MT6359 supplies for UFS
+
+Model the UFS VCC and VCCQ2 rails with the real MT6359 ldo_vemc_1 and
+ldo_vufs regulators instead of fixed always-on placeholders, and
+describe the 600 mA / 450 mA max current ceilings.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  | 22 +++++--------------
+ 1 file changed, 6 insertions(+), 16 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index c95dddb4a..c83ca803e 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -85,20 +85,6 @@ linux,cma {
+ 		};
+ 	};
+ 
+-	vufs_vcc_reg: regulator-vufs-vcc {
+-		compatible = "regulator-fixed";
+-		regulator-name = "vufs-vcc";
+-		regulator-always-on;
+-		regulator-boot-on;
+-	};
+-
+-	vufs_vccq2_reg: regulator-vufs-vccq2 {
+-		compatible = "regulator-fixed";
+-		regulator-name = "vufs-vccq2";
+-		regulator-always-on;
+-		regulator-boot-on;
+-	};
+-
+ 	/* IOVDD load switch for the Goodix touchscreen (GPIO110) */
+ 	touch_iovdd_reg: regulator-touch-iovdd {
+ 		compatible = "regulator-fixed";
+@@ -140,8 +126,10 @@ &ufsphy {
+ 
+ &ufshci {
+ 	compatible = "mediatek,mt6877-ufshci";
+-	vcc-supply = <&vufs_vcc_reg>;
+-	vccq2-supply = <&vufs_vccq2_reg>;
++	vcc-supply = <&vemc_ldo>;
++	vccq2-supply = <&vufs_ldo>;
++	vcc-max-microamp = <600000>;
++	vccq2-max-microamp = <450000>;
+ 	status = "okay";
+ };
+ 
+@@ -439,6 +427,8 @@ md2-thermal {
+ };
+ 
+ &{/pwrap@10026000/mt6359-pmic/regulators} {
++	vemc_ldo: ldo_vemc_1 { };
++	vufs_ldo: ldo_vufs { };
+ 	vcn18_ldo: ldo_vcn18 { };
+ 	vcn13_ldo: ldo_vcn13 { };
+ 	vcn33_1_ldo: ldo_vcn33_1 {
+-- 
+2.53.0
+

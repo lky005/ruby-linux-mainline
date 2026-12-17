@@ -1,0 +1,437 @@
+From a641bf1ce2ac46364fcfcffbd7a90871e81e2cff Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 11:20:11 +0800
+Subject: [PATCH 3/9] soc: mediatek: mcupm: add csram dump, PLT init and
+ reserved-memory
+
+Extend the MCUPM driver with the platform-service bring-up path and a
+read-only csram debugfs dump used to study the stock CPU DVFS mechanism:
+
+- debugfs 'csram': dump the MCUPM shared SRAM regions (PVT table,
+  CUR_FREQ, WFI_S, CCI and IMAX tables) plus the live ARMPLL DDS.
+- mtk_mcupm_plt_init(): write the reserved DRAM magic/control block and
+  send MCUPM_PLT_INIT (phys+size) on CH_S_PLATFORM so the firmware can
+  start its DVFS service.
+- ruby dts: add reserve-memory-mcupm_share (6M+64K) and wire it as the
+  mcupm memory-region.
+
+On device the IPI round-trip succeeds but the firmware currently answers
+plt with ack=0, so the firmware DVFS service is not started yet; the
+transport itself (stage 1) remains a proven PASS.
+---
+ .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  |  12 +
+ drivers/soc/mediatek/mtk-mcupm.c              | 286 +++++++++++++++++-
+ include/linux/soc/mediatek/mtk-mcupm.h        |  28 ++
+ 3 files changed, 325 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index 740ead667..542b2ceb3 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -463,6 +463,7 @@ vbuck4 {
+  */
+ &{/mcupm@c540000} {
+ 	status = "okay";
++	memory-region = <&mcupm_share>;
+ 
+ 	/* The LK-adapted node only carries interrupt-names; the vendor dts has
+ 	 * the matching GIC_SPI 24..31 lines for the eight mailboxes. */
+@@ -475,3 +476,14 @@ vbuck4 {
+ 		     <GIC_SPI 30 IRQ_TYPE_LEVEL_HIGH>,
+ 		     <GIC_SPI 31 IRQ_TYPE_LEVEL_HIGH>;
+ };
++
++&{/reserved-memory} {
++	/* MCUPM platform-service log buffer (vendor 6M+64K window). */
++	mcupm_share: reserve-memory-mcupm_share {
++		compatible = "mediatek,reserve-memory-mcupm_share";
++		no-map;
++		size = <0 0x610000>;
++		alignment = <0 0x10000>;
++		alloc-ranges = <0 0x40000000 0 0x60000000>;
++	};
++};
+diff --git a/drivers/soc/mediatek/mtk-mcupm.c b/drivers/soc/mediatek/mtk-mcupm.c
+index 330a4befc..319d9fccc 100755
+--- a/drivers/soc/mediatek/mtk-mcupm.c
++++ b/drivers/soc/mediatek/mtk-mcupm.c
+@@ -14,6 +14,7 @@
+ #include <linux/io.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/of_reserved_mem.h>
+ #include <linux/platform_device.h>
+ #include <linux/soc/mediatek/mtk-mbox.h>
+ #include <linux/soc/mediatek/mtk-mcupm.h>
+@@ -21,9 +22,24 @@
+ 
+ #define MCUPM_IPI_COUNT		8
+ #define MCUPM_MBOX_SLOT_SIZE	0x4
++#define MCUPM_FHCTL_TIMEOUT_MS	10
+ 
+-/* Ack value written back by the firmware for CH_S_PLATFORM. */
++/*
++ * Platform-service init needs a reserved DRAM window that the firmware uses
++ * as its log/service buffer.  Layout matches the vendor driver: the first
++ * word (and the last word) carry MCUPM_PLT_INIT, then a small control block.
++ */
++#define MCUPM_MEM_RESERVED_KEY	"mediatek,reserve-memory-mcupm_share"
++#define MCUPM_PLT_LOGGER_BUF_LEN	0x100000
++#define MCUPM_MEM_ID_SIZE	(0x100 + MCUPM_PLT_LOGGER_BUF_LEN)
++
++/* Ack value written back by the firmware for CH_S_PLATFORM / CH_S_FHCTL. */
+ static int mcupm_plt_ackdata;
++static u32 mcupm_fhctl_ackdata;
++static DEFINE_MUTEX(mcupm_fhctl_lock);
++static u8 mcupm_fhctl_tr_id;
++
++static int mcupm_debugfs_init(struct device *dev);
+ 
+ /*
+  * The pin layout below is copied verbatim from the vendor
+@@ -172,19 +188,107 @@ static int mcupm_device_probe(struct platform_device *pdev)
+ 		return -EINVAL;
+ 	}
+ 
++	ret = mtk_ipi_register(&mcupm_ipidev, CH_S_FHCTL, NULL, NULL,
++			       &mcupm_fhctl_ackdata);
++	if (ret) {
++		dev_err(dev, "CH_S_FHCTL register failed: %d\n", ret);
++		return -EINVAL;
++	}
++
+ 	mcupm_ipidev.timeout_handler = mcupm_ipi_timeout_cb;
+ 
++	mcupm_debugfs_init(dev);
++
+ 	dev_info(dev, "MCUPM is ready to service IPI\n");
++
++	/* Bring up the platform service so the firmware starts its DVFS timer. */
++	mtk_mcupm_plt_init(pdev);
++
+ 	return 0;
+ }
+ 
++int mtk_mcupm_fhctl_dfs(unsigned int fh_id, unsigned int dds,
++			unsigned int postdiv)
++{
++	struct mtk_mcupm_fhctl_data data = { 0 };
++	u8 tr_id;
++	int ret;
++
++	if (!mcupm_ipidev.ipi_inited)
++		return -ENODEV;
++
++	mutex_lock(&mcupm_fhctl_lock);
++	tr_id = ++mcupm_fhctl_tr_id | 0x1;
++	data.cmd = MCUPM_FHCTL_CMD_GENERAL_DFS;
++	data.args[0] = fh_id;
++	data.args[1] = dds;
++	data.args[2] = postdiv;
++	data.args[7] = tr_id;
++
++	mcupm_fhctl_ackdata = 0;
++	ret = mtk_ipi_send_compl(&mcupm_ipidev, CH_S_FHCTL, IPI_SEND_POLLING,
++				 &data,
++				 sizeof(data) / MCUPM_MBOX_SLOT_SIZE,
++				 MCUPM_FHCTL_TIMEOUT_MS);
++	if (ret) {
++		pr_err("MCUPM FHCTL DFS failed: %d (ack=%x tr=%x)\n",
++		       ret, mcupm_fhctl_ackdata, tr_id);
++		mutex_unlock(&mcupm_fhctl_lock);
++		return ret;
++	}
++	if (mcupm_fhctl_ackdata != tr_id) {
++		pr_err("MCUPM FHCTL ack mismatch: ack=%x tr=%x\n",
++		       mcupm_fhctl_ackdata, tr_id);
++		mutex_unlock(&mcupm_fhctl_lock);
++		return -EIO;
++	}
++	mutex_unlock(&mcupm_fhctl_lock);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mtk_mcupm_fhctl_dfs);
++
+ int mtk_mcupm_plt_init(struct platform_device *pdev)
+ {
++	struct device_node *np;
++	struct reserved_mem *rmem;
+ 	struct mtk_mcupm_plt_data data = { 0 };
++	phys_addr_t phys;
++	size_t size;
++	void __iomem *virt;
+ 	int ret;
+ 
++	np = of_parse_phandle(pdev->dev.of_node, "memory-region", 0);
++	if (!np) {
++		dev_warn(&pdev->dev, "no memory-region, skipping plt init\n");
++		return -ENODEV;
++	}
++	rmem = of_reserved_mem_lookup(np);
++	of_node_put(np);
++	if (!rmem || !rmem->base || !rmem->size) {
++		dev_warn(&pdev->dev, "invalid mcupm reserved mem\n");
++		return -ENODEV;
++	}
++	phys = rmem->base;
++	size = rmem->size;
++
++	virt = devm_ioremap_wc(&pdev->dev, phys, size);
++	if (!virt) {
++		dev_err(&pdev->dev, "cannot map mcupm reserved mem\n");
++		return -ENOMEM;
++	}
++
++	/* magic at the head and tail, plus a small control block at the head */
++	writel_relaxed(MCUPM_PLT_INIT, virt);
++	writel_relaxed(MCUPM_PLT_INIT, virt + size - 4);
++	writel_relaxed(MCUPM_PLT_INIT, virt + 0x0);	/* plt_ctl.magic */
++	writel_relaxed(0x10, virt + 0x4);		/* plt_ctl.size */
++	writel_relaxed(size, virt + 0x8);		/* plt_ctl.mem_sz */
++
+ 	mcupm_plt_ackdata = 0;
+ 	data.cmd = MCUPM_PLT_INIT;
++	data.u.ctrl.phys = phys;
++	data.u.ctrl.size = size;
+ 
+ 	ret = mtk_ipi_send_compl(&mcupm_ipidev, CH_S_PLATFORM, IPI_SEND_POLLING,
+ 				 &data,
+@@ -201,10 +305,190 @@ int mtk_mcupm_plt_init(struct platform_device *pdev)
+ 		return -EIO;
+ 	}
+ 
++	dev_info(&pdev->dev, "plt init ok: phys=0x%llx size=0x%zx ack=%d\n",
++		 (unsigned long long)phys, size, mcupm_plt_ackdata);
+ 	return 0;
+ }
+ EXPORT_SYMBOL_GPL(mtk_mcupm_plt_init);
+ 
++#ifdef CONFIG_DEBUG_FS
++#include <linux/debugfs.h>
++#include <linux/regmap.h>
++#include <linux/mfd/syscon.h>
++
++static struct dentry *mcupm_debugfs_root;
++static struct regmap *mcupm_apmixed;
++static void __iomem *mcupm_csram;
++
++#define ARMPLL_LL_CON1_OFF	0x20c
++#define ARMPLL_BL_CON1_OFF	0x21c
++#define DDS_MASK		GENMASK(21, 0)
++
++/* MCUPM shared SRAM (vendor dvfsp@0011bc00). */
++#define MCUPM_CSRAM_BASE	0x0011bc00
++#define MCUPM_CSRAM_SIZE	0x1400
++#define CS_OFFS_TBL_S		0x0010	/* PVT/freq table start */
++#define CS_OFFS_TBL_E		0x0250
++#define CS_OFFS_CUR_FREQ_S	0x0354
++#define CS_OFFS_WFI_S		0x037c
++#define CS_OFFS_SCHED_S		0x03a4
++#define CS_OFFS_CCI_TBL_S	0x0fa0
++#define CS_OFFS_IMAX_TBL_S	0x11a0
++
++static u32 mcupm_read_pll_dds(unsigned int fh_id)
++{
++	unsigned int off = fh_id == MCUPM_FHCTL_ARMPLL_LL ?
++			   ARMPLL_LL_CON1_OFF : ARMPLL_BL_CON1_OFF;
++	u32 val = 0;
++
++	if (!mcupm_apmixed)
++		return 0;
++	regmap_read(mcupm_apmixed, off, &val);
++	return val & DDS_MASK;
++}
++
++/* debugfs "csram": dump the MCUPM shared SRAM regions of interest. */
++static int mcupm_csram_show(struct seq_file *s, void *unused)
++{
++	unsigned int base, i;
++
++	if (!mcupm_csram) {
++		seq_puts(s, "csram not mapped\n");
++		return 0;
++	}
++
++	seq_printf(s, "pll: armpll_ll dds=0x%x armpll_bl dds=0x%x\n",
++		   mcupm_read_pll_dds(MCUPM_FHCTL_ARMPLL_LL),
++		   mcupm_read_pll_dds(MCUPM_FHCTL_ARMPLL_BL));
++
++	seq_printf(s, "\nPVT table [0x%03x..0x%03x]:\n",
++		   CS_OFFS_TBL_S, CS_OFFS_TBL_E);
++	for (i = CS_OFFS_TBL_S; i < CS_OFFS_TBL_E; i += 16) {
++		seq_printf(s, "  %03x: %08x %08x %08x %08x\n", i,
++			   readl_relaxed(mcupm_csram + i),
++			   readl_relaxed(mcupm_csram + i + 4),
++			   readl_relaxed(mcupm_csram + i + 8),
++			   readl_relaxed(mcupm_csram + i + 12));
++	}
++
++	seq_printf(s, "\nCUR_FREQ [0x%03x] + WFI_S [0x%03x] + SCHED [0x%03x]:\n",
++		   CS_OFFS_CUR_FREQ_S, CS_OFFS_WFI_S, CS_OFFS_SCHED_S);
++	for (base = CS_OFFS_CUR_FREQ_S; base < 0x03d0; base += 16) {
++		seq_printf(s, "  %03x: %08x %08x %08x %08x\n", base,
++			   readl_relaxed(mcupm_csram + base),
++			   readl_relaxed(mcupm_csram + base + 4),
++			   readl_relaxed(mcupm_csram + base + 8),
++			   readl_relaxed(mcupm_csram + base + 12));
++	}
++
++	seq_printf(s, "\nCCI tbl [0x%03x..]:\n", CS_OFFS_CCI_TBL_S);
++	for (i = CS_OFFS_CCI_TBL_S; i < CS_OFFS_CCI_TBL_S + 0x40; i += 16) {
++		seq_printf(s, "  %03x: %08x %08x %08x %08x\n", i,
++			   readl_relaxed(mcupm_csram + i),
++			   readl_relaxed(mcupm_csram + i + 4),
++			   readl_relaxed(mcupm_csram + i + 8),
++			   readl_relaxed(mcupm_csram + i + 12));
++	}
++
++	seq_printf(s, "\nIMAX tbl [0x%03x]:\n", CS_OFFS_IMAX_TBL_S);
++	for (i = CS_OFFS_IMAX_TBL_S; i < CS_OFFS_IMAX_TBL_S + 0x30; i += 16) {
++		seq_printf(s, "  %03x: %08x %08x %08x %08x\n", i,
++			   readl_relaxed(mcupm_csram + i),
++			   readl_relaxed(mcupm_csram + i + 4),
++			   readl_relaxed(mcupm_csram + i + 8),
++			   readl_relaxed(mcupm_csram + i + 12));
++	}
++	return 0;
++}
++
++static int mcupm_csram_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, mcupm_csram_show, NULL);
++}
++
++static const struct file_operations mcupm_csram_fops = {
++	.owner = THIS_MODULE,
++	.open = mcupm_csram_open,
++	.read = seq_read,
++	.llseek = seq_lseek,
++	.release = single_release,
++};
++
++/*
++ * debugfs "fhctl_dfs": write "<fh_id> <dds> <postdiv>" to ask the firmware to
++ * retune a PLL.  "read" prints the current DDS read back from the apmixed PLL.
++ * This is a manual bring-up aid only; nothing runs automatically.
++ */
++static ssize_t mcupm_fhctl_dfs_write(struct file *f, const char __user *ubuf,
++				     size_t len, loff_t *ppos)
++{
++	unsigned int fh_id, dds, postdiv;
++	char buf[64];
++	int ret;
++
++	if (len >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, len))
++		return -EFAULT;
++	buf[len] = '\0';
++
++	if (sscanf(buf, "%u %u %u", &fh_id, &dds, &postdiv) != 3)
++		return -EINVAL;
++
++	ret = mtk_mcupm_fhctl_dfs(fh_id, dds, postdiv);
++	if (ret)
++		return ret;
++
++	pr_info("MCUPM fhctl dfs: fh=%u dds=0x%x postdiv=%u, pll readback=0x%x\n",
++		fh_id, dds, postdiv, mcupm_read_pll_dds(fh_id));
++	return len;
++}
++
++static int mcupm_fhctl_dfs_show(struct seq_file *s, void *unused)
++{
++	seq_printf(s, "armpll_ll dds=0x%x\n", mcupm_read_pll_dds(MCUPM_FHCTL_ARMPLL_LL));
++	seq_printf(s, "armpll_bl dds=0x%x\n", mcupm_read_pll_dds(MCUPM_FHCTL_ARMPLL_BL));
++	return 0;
++}
++
++static int mcupm_fhctl_dfs_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, mcupm_fhctl_dfs_show, NULL);
++}
++
++static const struct file_operations mcupm_fhctl_dfs_fops = {
++	.owner = THIS_MODULE,
++	.open = mcupm_fhctl_dfs_open,
++	.read = seq_read,
++	.write = mcupm_fhctl_dfs_write,
++	.llseek = seq_lseek,
++	.release = single_release,
++};
++
++static int mcupm_debugfs_init(struct device *dev)
++{
++	mcupm_apmixed = syscon_regmap_lookup_by_compatible(
++				"mediatek,mt6877-apmixedsys");
++	if (IS_ERR(mcupm_apmixed)) {
++		dev_warn(dev, "no apmixedsys syscon, debugfs readback disabled\n");
++		mcupm_apmixed = NULL;
++	}
++
++	mcupm_csram = devm_ioremap(dev, MCUPM_CSRAM_BASE, MCUPM_CSRAM_SIZE);
++	if (!mcupm_csram)
++		dev_warn(dev, "cannot map MCUPM csram, csram dump disabled\n");
++
++	mcupm_debugfs_root = debugfs_create_dir("mcupm", NULL);
++	debugfs_create_file("fhctl_dfs", 0600, mcupm_debugfs_root, NULL,
++			    &mcupm_fhctl_dfs_fops);
++	debugfs_create_file("csram", 0400, mcupm_debugfs_root, NULL,
++			    &mcupm_csram_fops);
++	return 0;
++}
++#else
++static int mcupm_debugfs_init(struct device *dev) { return 0; }
++#endif
++
+ static const struct of_device_id mcupm_of_match[] = {
+ 	{ .compatible = "mediatek,mcupm" },
+ 	{ }
+diff --git a/include/linux/soc/mediatek/mtk-mcupm.h b/include/linux/soc/mediatek/mtk-mcupm.h
+index 004c3ae09..9ac6a2191 100755
+--- a/include/linux/soc/mediatek/mtk-mcupm.h
++++ b/include/linux/soc/mediatek/mtk-mcupm.h
+@@ -38,6 +38,26 @@
+ #define MCUPM_PLT_LOG_ENABLE	0x504C5402
+ #define MCUPM_POWER_DOWN	0x4D50444E
+ 
++/* FHCTL IPI commands (vendor clk-fhctl-mcupm.c). */
++#define MCUPM_FHCTL_CMD_GENERAL_DFS	0x1006
++
++/* FHCTL PLL ids (vendor fhctl-new map0: armpll_ll=0, armpll_bl0=1). */
++#define MCUPM_FHCTL_ARMPLL_LL		0
++#define MCUPM_FHCTL_ARMPLL_BL		1
++
++/**
++ * struct mtk_mcupm_fhctl_data - FHCTL DFS IPI payload (9 words)
++ * @cmd: MCUPM_FHCTL_CMD_*
++ * @args: args[0]=fh_id, args[1]=dds, args[2]=postdiv, args[7]=tr_id
++ *
++ * The layout matches the vendor fhctl_ipi_data struct (cmd + 8 args); the
++ * firmware replies on the same channel with the tr_id in ack_data.
++ */
++struct mtk_mcupm_fhctl_data {
++	u32 cmd;
++	u32 args[8];
++};
++
+ /**
+  * struct mtk_mcupm_plt_data - platform-service IPI payload
+  * @cmd: MCUPM_PLT_* command
+@@ -74,4 +94,12 @@ extern struct mtk_ipi_device mcupm_ipidev;
+ 
+ int mtk_mcupm_plt_init(struct platform_device *pdev);
+ 
++/*
++ * Ask the MCUPM firmware to retune an ARM PLL to @dds with @postdiv.
++ * The firmware performs the actual register write; the AP never touches the
++ * PLL.  Returns 0 on success (firmware acked the transfer id).
++ */
++int mtk_mcupm_fhctl_dfs(unsigned int fh_id, unsigned int dds,
++			unsigned int postdiv);
++
+ #endif /* __MTK_MCUPM_H__ */
+-- 
+2.53.0
+

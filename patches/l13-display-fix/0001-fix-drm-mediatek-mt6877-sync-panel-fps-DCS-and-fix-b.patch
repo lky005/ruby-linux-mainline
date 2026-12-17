@@ -1,0 +1,93 @@
+From c6e5f6e4428d5bb7c8cba3500bf987b7d9f7045a Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 12:37:21 +0800
+Subject: [PATCH 1/2] fix(drm/mediatek): mt6877: sync panel fps DCS and fix
+ burst timing
+
+- mtk_dsi_set_fps(): always send DCS 0x2F on enable/mode change (0x02
+  for 60/30 Hz, 0x01 for 90/120 Hz); a DRM modeset only suspends and
+  wakes the panel, so leaving 0x2F untouched made 60 Hz mode keep the
+  120 Hz panel timing and caused visible misalignment.
+- panel m16: drop CLOCK_NON_CONTINUOUS and NO_EOT_PACKET to match the
+  vendor flags.  Non-continuous clock lane costs ~0.8 us per line and
+  dropped 120 Hz to ~95.5 Hz (60 Hz to ~48.9 Hz).
+- mtk_dsi_config_vdo_timing(): use the vendor burst-mode HSA/HBP
+  formulas instead of the SYNC_PULSE ones.
+
+Verified on boot-l13-disp5: actual frame rate 121.0 Hz at 120 Hz mode
+and 60.5 Hz at 60 Hz mode, DSI_VFP_NL 20/2452, VM_CMD_CON 0x012f1521
+and 0x022f1521, KWin pageflip interval 8.26 ms with no DSI errors.
+---
+ drivers/gpu/drm/mediatek/mtk_dsi.c         | 23 +++++++++++++---------
+ drivers/gpu/drm/panel/panel-m16-36-02-0b.c |  4 +---
+ 2 files changed, 15 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index d57dea72c..406c2c836 100644
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -643,9 +643,16 @@ static void mtk_dsi_config_vdo_timing(struct mtk_dsi *dsi)
+ 	}
+ 
+ 	if (dsi->driver_data->vendor_vdo_timing) {
+-		u32 hsa = ALIGN(vm->hsync_len * 3 - 10, 4);
+-		u32 hbp = ALIGN(vm->hback_porch * 3 - 10, 4);
+-		u32 hfp = ALIGN(vm->hfront_porch * 3 - 12, 4);
++		u32 hsa, hbp, hfp;
++
++		if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO_SYNC_PULSE) {
++			hsa = ALIGN(vm->hsync_len * 3 - 10, 4);
++			hbp = ALIGN(vm->hback_porch * 3 - 10, 4);
++		} else {
++			hsa = ALIGN(vm->hsync_len * 3 - 4, 4);
++			hbp = ALIGN((vm->hback_porch + vm->hsync_len) * 3 - 10, 4);
++		}
++		hfp = ALIGN(vm->hfront_porch * 3 - 12, 4);
+ 
+ 		writel(hsa, dsi->regs + DSI_HSA_WC);
+ 		writel(hbp, dsi->regs + DSI_HBP_WC);
+@@ -955,12 +962,13 @@ static int mtk_dsi_send_vm_cmd(struct mtk_dsi *dsi,
+ }
+ 
+ /*
+- * Vendor DCS 0x2F: 120/90 Hz -> 0x01. 60 Hz is the panel power-on default
+- * programmed by the init table, so no command is sent for it.
++ * Vendor DCS 0x2F: 120/90 Hz -> 0x01, 60/30 Hz -> 0x02.  Must be sent on
++ * every mode change: the panel is only suspended/woken on a DRM modeset
++ * and keeps the previously programmed fps otherwise.
+  */
+ static void mtk_dsi_set_fps(struct mtk_dsi *dsi)
+ {
+-	u8 fps[2] = { 0x2f, 0x01 };
++	u8 fps[2] = { 0x2f, dsi->vrefresh < 90 ? 0x02 : 0x01 };
+ 	struct mipi_dsi_msg msg = {
+ 		.type = MIPI_DSI_DCS_SHORT_WRITE_PARAM,
+ 		.tx_len = sizeof(fps),
+@@ -968,9 +976,6 @@ static void mtk_dsi_set_fps(struct mtk_dsi *dsi)
+ 	};
+ 	int ret;
+ 
+-	if (dsi->vrefresh < 90)
+-		return;
+-
+ 	ret = mtk_dsi_send_vm_cmd(dsi, &msg);
+ 	if (ret < 0)
+ 		dev_warn(dsi->dev, "failed to set panel fps: %d\n", ret);
+diff --git a/drivers/gpu/drm/panel/panel-m16-36-02-0b.c b/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
+index d97801908..e0dca6b78 100644
+--- a/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
++++ b/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
+@@ -482,9 +482,7 @@ static int m16_panel_probe(struct mipi_dsi_device *dsi)
+ 	dsi->format = MIPI_DSI_FMT_RGB888;
+ 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO |
+ 			  MIPI_DSI_MODE_VIDEO_BURST |
+-			  MIPI_DSI_MODE_LPM |
+-			  MIPI_DSI_MODE_NO_EOT_PACKET |
+-			  MIPI_DSI_CLOCK_NON_CONTINUOUS;
++			  MIPI_DSI_MODE_LPM;
+ 
+ 	ret = devm_drm_panel_add(dev, &ctx->panel);
+ 	if (ret)
+-- 
+2.53.0
+

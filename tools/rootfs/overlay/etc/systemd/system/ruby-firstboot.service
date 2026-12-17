@@ -1,0 +1,14 @@
+[Unit]
+Description=ruby first boot setup (grow rootfs, machine-id, ssh keys, nvram)
+DefaultDependencies=no
+After=local-fs.target
+Before=display-manager.service
+ConditionPathExists=!/var/lib/ruby-firstboot.done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ruby-firstboot.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

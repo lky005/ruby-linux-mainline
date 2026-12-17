@@ -1,0 +1,208 @@
+From 3133930c514df7de7314b4c82f3a605725cfb49b Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 18:45:11 +0800
+Subject: [PATCH 4/8] power: supply: mt6359-gauge: decode battery NTC
+ temperature
+
+Replace the hard-coded 25C OCV table temperature with the vendor
+BAT_NTC_10 decode: read the BAT_TEMP AUXADC channel, reconstruct the NTC
+resistance from the 24k pull-up to VBIF28, and interpolate the vendor
+resistance/temperature table.  Use the decoded temperature to select
+the OCV capacity table and expose POWER_SUPPLY_PROP_TEMP (0.1 C) so
+hwmon reports temp1_input.  Fall back to 25C if the channel is missing
+or invalid.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/power/supply/mt6359-gauge.c | 130 +++++++++++++++++++++++++++-
+ 1 file changed, 126 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/power/supply/mt6359-gauge.c b/drivers/power/supply/mt6359-gauge.c
+index 9c2ea837c..90ac37ae5 100644
+--- a/drivers/power/supply/mt6359-gauge.c
++++ b/drivers/power/supply/mt6359-gauge.c
+@@ -58,13 +58,39 @@
+ #define MT6359_GAUGE_SHUTDOWN_UV	3400000
+ /* vendor mt6877_battery_prop.dtsi: KEEP_100_PERCENT=1 */
+ #define MT6359_GAUGE_KEEP_100		1
+-/* Table temperature used until the vendor NTC decode is calibrated. */
++/* Fallback OCV table temperature when the NTC channel is unavailable. */
+ #define MT6359_GAUGE_OCV_TEMP		25
+ 
++/*
++ * Battery NTC (BAT_NTC_10): 10k NTC pulled up with 24k to VBIF28.
++ * Constants and the resistance table are from vendor
++ * mtk_battery_table.h (MT6877) and BattThermistorConverTemp().
++ */
++#define MT6359_GAUGE_NTC_PULL_UP_OHM	24000
++#define MT6359_GAUGE_VBIF_NOMINAL_MV	2800
++#define MT6359_GAUGE_AUXADC_VREF_MV	1800
++
++struct mt6359_gauge_ntc_point {
++	int temp_c;
++	int r_ohm;
++};
++
++static const struct mt6359_gauge_ntc_point mt6359_gauge_ntc10[] = {
++	{ -40, 195652 }, { -35, 148171 }, { -30, 113347 },
++	{ -25,  87559 }, { -20,  68237 }, { -15,  53650 },
++	{ -10,  42506 }, {  -5,  33892 }, {   0,  27219 },
++	{   5,  22021 }, {  10,  17926 }, {  15,  14674 },
++	{  20,  12081 }, {  25,  10000 }, {  30,   8315 },
++	{  35,   6948 }, {  40,   5834 }, {  45,   4917 },
++	{  50,   4161 }, {  55,   3535 }, {  60,   3014 },
++};
++
+ struct mt6359_gauge {
+ 	struct device *dev;
+ 	struct regmap *regmap;
+ 	struct iio_channel *chan_vbat;
++	struct iio_channel *chan_temp;
++	struct iio_channel *chan_vbif;
+ 	struct power_supply *psy;
+ 	struct power_supply_battery_info *binfo;
+ 	/* Coulomb counter state, protected by lock */
+@@ -89,6 +115,76 @@ static int mt6359_gauge_read_vbat_uv(struct mt6359_gauge *g, int *uv)
+ 	return 0;
+ }
+ 
++static int mt6359_gauge_auxadc_mv(int raw, int rnum, int rden,
++				  int bits)
++{
++	u64 mv;
++
++	if (raw <= 0)
++		return -ERANGE;
++
++	mv = (u64)raw * rnum * MT6359_GAUGE_AUXADC_VREF_MV;
++	do_div(mv, rden);
++	mv >>= bits;
++	return (int)mv;
++}
++
++static int mt6359_gauge_read_temp_c(struct mt6359_gauge *g, int *temp_c)
++{
++	const struct mt6359_gauge_ntc_point *tbl = mt6359_gauge_ntc10;
++	const int n = ARRAY_SIZE(mt6359_gauge_ntc10);
++	int raw, raw_bif, mv, vpull_mv = MT6359_GAUGE_VBIF_NOMINAL_MV;
++	u64 r_ntc;
++	int i, ret;
++
++	if (!g->chan_temp)
++		return -ENODEV;
++
++	ret = iio_read_channel_raw(g->chan_temp, &raw);
++	if (ret < 0)
++		return ret;
++	if (raw <= 0 || raw >= 0xfff)
++		return -ERANGE;
++
++	if (g->chan_vbif &&
++	    !iio_read_channel_raw(g->chan_vbif, &raw_bif)) {
++		int mv_bif = mt6359_gauge_auxadc_mv(raw_bif, 5, 2, 12);
++
++		if (mv_bif >= 2000 && mv_bif <= 3500)
++			vpull_mv = mv_bif;
++	}
++
++	mv = mt6359_gauge_auxadc_mv(raw, 5, 2, 12);
++	if (mv < 0 || mv >= vpull_mv)
++		return -ERANGE;
++
++	r_ntc = (u64)MT6359_GAUGE_NTC_PULL_UP_OHM * mv;
++	do_div(r_ntc, vpull_mv - mv);
++
++	if (r_ntc >= tbl[0].r_ohm) {
++		*temp_c = tbl[0].temp_c;
++		return 0;
++	}
++	if (r_ntc <= tbl[n - 1].r_ohm) {
++		*temp_c = tbl[n - 1].temp_c;
++		return 0;
++	}
++
++	for (i = 0; i < n - 1; i++) {
++		if (r_ntc <= tbl[i].r_ohm && r_ntc >= tbl[i + 1].r_ohm) {
++			u64 num = (tbl[i].r_ohm - r_ntc) *
++				  (tbl[i + 1].temp_c - tbl[i].temp_c);
++			u64 den = tbl[i].r_ohm - tbl[i + 1].r_ohm;
++
++			*temp_c = tbl[i].temp_c +
++				  DIV_ROUND_CLOSEST_ULL(num, den);
++			return 0;
++		}
++	}
++
++	return -ERANGE;
++}
++
+ static int mt6359_gauge_read_ncar(struct mt6359_gauge *g, s64 *units)
+ {
+ 	u32 lo, hi, mag;
+@@ -176,13 +272,16 @@ static int mt6359_gauge_ocv_capacity(struct mt6359_gauge *g, int uv,
+ 				     int *tbl_len)
+ {
+ 	const struct power_supply_battery_ocv_table *table;
+-	int len = 0;
++	int len = 0, temp_c;
+ 
+ 	if (!g->binfo || !g->binfo->ocv_table[0])
+ 		return -ENODATA;
+ 
+-	table = power_supply_find_ocv2cap_table(g->binfo,
+-						MT6359_GAUGE_OCV_TEMP, &len);
++	if (mt6359_gauge_read_temp_c(g, &temp_c))
++		temp_c = MT6359_GAUGE_OCV_TEMP;
++
++	table = power_supply_find_ocv2cap_table(g->binfo, temp_c,
++						&len);
+ 	if (!table)
+ 		return -ENODATA;
+ 
+@@ -266,6 +365,14 @@ static int mt6359_gauge_get_property(struct power_supply *psy,
+ 			return ret;
+ 		val->intval = clamp(ret, 0, 100);
+ 		return 0;
++	case POWER_SUPPLY_PROP_TEMP: {
++		int temp_c;
++
++		if (mt6359_gauge_read_temp_c(g, &temp_c))
++			temp_c = MT6359_GAUGE_OCV_TEMP;
++		val->intval = temp_c * 10;
++		return 0;
++	}
+ 	case POWER_SUPPLY_PROP_TECHNOLOGY:
+ 		val->intval = g->binfo ? g->binfo->technology
+ 				       : POWER_SUPPLY_TECHNOLOGY_LION;
+@@ -284,6 +391,7 @@ static const enum power_supply_property mt6359_gauge_props[] = {
+ 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+ 	POWER_SUPPLY_PROP_CURRENT_NOW,
+ 	POWER_SUPPLY_PROP_CAPACITY,
++	POWER_SUPPLY_PROP_TEMP,
+ 	POWER_SUPPLY_PROP_TECHNOLOGY,
+ 	POWER_SUPPLY_PROP_HEALTH,
+ };
+@@ -326,6 +434,20 @@ static int mt6359_gauge_probe(struct platform_device *pdev)
+ 		return dev_err_probe(g->dev, PTR_ERR(g->chan_vbat),
+ 				     "no voltage channel\n");
+ 
++	g->chan_temp = devm_iio_channel_get(g->dev, "temp");
++	if (IS_ERR(g->chan_temp)) {
++		dev_warn(g->dev, "no temperature channel (%ld), using %d C\n",
++			 PTR_ERR(g->chan_temp), MT6359_GAUGE_OCV_TEMP);
++		g->chan_temp = NULL;
++	}
++
++	g->chan_vbif = devm_iio_channel_get(g->dev, "vbif");
++	if (IS_ERR(g->chan_vbif)) {
++		dev_info(g->dev, "no VBIF channel (%ld), using %d mV\n",
++			 PTR_ERR(g->chan_vbif), MT6359_GAUGE_VBIF_NOMINAL_MV);
++		g->chan_vbif = NULL;
++	}
++
+ 	psy_cfg.drv_data = g;
+ 	psy_cfg.fwnode = dev_fwnode(g->dev);
+ 	g->psy = devm_power_supply_register(g->dev, &mt6359_gauge_desc,
+-- 
+2.53.0
+

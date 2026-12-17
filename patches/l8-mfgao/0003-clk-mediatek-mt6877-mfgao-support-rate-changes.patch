@@ -1,0 +1,219 @@
+From 7d6b2bd30699672cb628d500036d1ea7dd82dcbd Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 09:47:25 +0800
+Subject: [PATCH] clk: mediatek: mt6877-mfgao: support rate changes
+
+Cache the programmed PCW/POSDIV and expose set_rate/recalc_rate so the
+GPU clock tree can follow OPP rates.  CON1 readback is not reliable on
+this block, so the rate is decoded from the values that were written;
+the PLL is reprogrammed on prepare and on rate changes while prepared.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/clk/mediatek/clk-mt6877-mfgao.c | 102 ++++++++++++++++++------
+ 1 file changed, 78 insertions(+), 24 deletions(-)
+
+diff --git a/drivers/clk/mediatek/clk-mt6877-mfgao.c b/drivers/clk/mediatek/clk-mt6877-mfgao.c
+index c8248bec7..91701b900 100644
+--- a/drivers/clk/mediatek/clk-mt6877-mfgao.c
++++ b/drivers/clk/mediatek/clk-mt6877-mfgao.c
+@@ -1,19 +1,19 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+- * MediaTek MT6877 MFG_AO PLL provider (bring-up, fixed frequency).
++ * MediaTek MT6877 MFG_AO PLL provider.
+  *
+  * The MFGAO block at 0x13fa0000 holds MFGPLL1/MFGPLL4 which feed the GPU
+  * clock tree (mfg_internal{1,2}_sel -> mfg_internal{1,2}_ck -> mfgcfg_bg3d).
+  * The block lives inside the MFG power domain, therefore registers are only
+  * touched from clk prepare/unprepare, i.e. while the panfrost driver has the
+- * power domains enabled.  Fixed 1.1 GHz (VCO 2.2 GHz, POSDIV /2); DVFS/OPP
+- * is out of scope here (L8).
++ * power domains enabled.
+  *
+  * Programming sequence follows the vendor gpufreq driver
+  * (mtk_gpufreq_plat.c): CON1 = SDM_PCW_CHG | POSDIV | PCW, 20us delay,
+  * then CON0 |= EN | GLITCH_FREE_EN.
+  *
+- * Bring-up only: not for upstream in this form.
++ * The programmed PCW/POSDIV are cached because CON1 readback is not
++ * reliable on this block; rate decoding uses the values that were written.
+  */
+ #include <linux/clk-provider.h>
+ #include <linux/delay.h>
+@@ -31,7 +31,13 @@
+ #define PLL_GLITCH_FREE_EN	BIT(4)
+ #define SDM_PCW_CHG		BIT(31)
+ #define POSDIV_SHIFT		24
++#define POSDIV_MASK		GENMASK(26, 24)
++#define PCW_MASK		GENMASK(21, 0)
+ 
++#define MFGAO_FIN_MHZ		26
++#define MFGAO_DDS_SHIFT		14
++#define MFGAO_ROUNDING_VALUE	5
++#define MFGAO_DEFAULT_RATE	1100000000UL
+ #define MFGAO_NR_CLK		2
+ 
+ struct mfgao_pll {
+@@ -40,24 +46,39 @@ struct mfgao_pll {
+ 	void __iomem *mfg;
+ 	u32 con0_ofs;
+ 	u32 con1_ofs;
++	unsigned long rate;
++	u32 pcw;
++	u32 posdiv;
++	bool prepared;
+ };
+ 
+-static u32 mfgao_pll_pcw(void)
++static u32 mfgao_pll_pcw(unsigned long rate, u32 posdiv)
+ {
+-	u64 v = 1100000 / 100;	/* kHz / 100 */
++	u64 freq_khz = rate / 1000;
++	u64 v = freq_khz / 100;
+ 
+-	v <<= 1;		/* POSDIV power: /2, VCO = 2.2 GHz */
+-	v <<= 14;		/* DDS_SHIFT */
+-	v /= 26;		/* FIN in MHz */
+-	v += 100;
++	v <<= posdiv;
++	v <<= MFGAO_DDS_SHIFT;
++	v /= MFGAO_FIN_MHZ;
++	v += MFGAO_ROUNDING_VALUE;
+ 	return (u32)(v / 10);
+ }
+ 
+-static unsigned long mfgao_pll_rate(void)
++static unsigned long mfgao_pll_rate_from_pcw(u32 pcw, u32 posdiv)
+ {
+-	/* f_out = PCW * 26MHz / (2^14 * POSDIV); POSDIV = 2 */
+-	return DIV_ROUND_CLOSEST_ULL((u64)mfgao_pll_pcw() * 26000000ULL,
+-				     1ULL << 15);
++	return DIV_ROUND_CLOSEST_ULL((u64)pcw * 26000000ULL,
++				     1ULL << (MFGAO_DDS_SHIFT + posdiv));
++}
++
++static u32 mfgao_pll_posdiv_for_rate(unsigned long rate)
++{
++	if (rate >= 750000000UL)
++		return 1;	/* POSDIV /2 */
++	if (rate >= 375000000UL)
++		return 2;	/* POSDIV /4 */
++	if (rate >= 187500000UL)
++		return 3;	/* POSDIV /8 */
++	return 4;		/* POSDIV /16 */
+ }
+ 
+ /*
+@@ -85,52 +106,82 @@ static void mfgao_mfg_bus_setup(struct mfgao_pll *pll)
+ 	}
+ }
+ 
+-static int mfgao_pll_prepare(struct clk_hw *hw)
++static int mfgao_pll_program(struct mfgao_pll *pll)
+ {
+-	struct mfgao_pll *pll = container_of(hw, struct mfgao_pll, hw);
++	u32 posdiv = mfgao_pll_posdiv_for_rate(pll->rate);
++	u32 pcw = mfgao_pll_pcw(pll->rate, posdiv);
+ 	u32 val;
+ 
+-	mfgao_mfg_bus_setup(pll);
+-
+-	val = SDM_PCW_CHG | (1 << POSDIV_SHIFT) | mfgao_pll_pcw();
++	val = SDM_PCW_CHG | (posdiv << POSDIV_SHIFT) | pcw;
+ 	writel(val, pll->base + pll->con1_ofs);
+ 	udelay(20);
+ 	val = readl(pll->base + pll->con0_ofs);
+ 	writel(val | PLL_EN | PLL_GLITCH_FREE_EN, pll->base + pll->con0_ofs);
+ 	udelay(20);
++
++	pll->pcw = pcw;
++	pll->posdiv = posdiv;
++	pll->prepared = true;
+ 	return 0;
+ }
+ 
++static int mfgao_pll_prepare(struct clk_hw *hw)
++{
++	struct mfgao_pll *pll = container_of(hw, struct mfgao_pll, hw);
++
++	mfgao_mfg_bus_setup(pll);
++	return mfgao_pll_program(pll);
++}
++
+ static void mfgao_pll_unprepare(struct clk_hw *hw)
+ {
+ 	struct mfgao_pll *pll = container_of(hw, struct mfgao_pll, hw);
+ 
++	if (!pll->prepared)
++		return;
+ 	writel(readl(pll->base + pll->con0_ofs) & ~PLL_EN,
+ 	       pll->base + pll->con0_ofs);
++	pll->prepared = false;
+ }
+ 
+-/* Avoid hw reads outside the powered window (debugfs/init paths). */
++/* Cached state: reading the PLL registers outside the powered window aborts. */
+ static int mfgao_pll_is_enabled(struct clk_hw *hw)
+ {
+-	return 1;
++	struct mfgao_pll *pll = container_of(hw, struct mfgao_pll, hw);
++
++	return pll->prepared;
+ }
+ 
+ static unsigned long mfgao_pll_recalc_rate(struct clk_hw *hw,
+ 					   unsigned long parent_rate)
+ {
+-	return mfgao_pll_rate();
++	struct mfgao_pll *pll = container_of(hw, struct mfgao_pll, hw);
++
++	return mfgao_pll_rate_from_pcw(pll->pcw, pll->posdiv);
+ }
+ 
+ static int mfgao_pll_determine_rate(struct clk_hw *hw,
+ 				    struct clk_rate_request *req)
+ {
+-	req->rate = mfgao_pll_rate();
++	if (!req->rate)
++		return -EINVAL;
+ 	return 0;
+ }
+ 
+ static int mfgao_pll_set_rate(struct clk_hw *hw, unsigned long rate,
+ 			      unsigned long parent_rate)
+ {
++	struct mfgao_pll *pll = container_of(hw, struct mfgao_pll, hw);
++
++	if (!rate)
++		return -EINVAL;
++	if (rate > 1900000000UL || rate < 125000000UL)
++		return -EINVAL;
++
++	pll->rate = rate;
++	if (pll->prepared)
++		return mfgao_pll_program(pll);
++
+ 	return 0;
+ }
+ 
+@@ -189,6 +240,9 @@ static int clk_mt6877_mfgao_probe(struct platform_device *pdev)
+ 		pll->mfg = mfg;
+ 		pll->con0_ofs = mfgao_plls[i].con0_ofs;
+ 		pll->con1_ofs = mfgao_plls[i].con1_ofs;
++		pll->rate = MFGAO_DEFAULT_RATE;
++		pll->posdiv = mfgao_pll_posdiv_for_rate(pll->rate);
++		pll->pcw = mfgao_pll_pcw(pll->rate, pll->posdiv);
+ 		pll->hw.init = &init;
+ 
+ 		ret = devm_clk_hw_register(dev, &pll->hw);
+@@ -216,5 +270,5 @@ static struct platform_driver clk_mt6877_mfgao_drv = {
+ };
+ module_platform_driver(clk_mt6877_mfgao_drv);
+ 
+-MODULE_DESCRIPTION("MediaTek MT6877 MFG_AO PLLs (bring-up, fixed rate)");
++MODULE_DESCRIPTION("MediaTek MT6877 MFG_AO PLLs");
+ MODULE_LICENSE("GPL");
+-- 
+2.53.0
+

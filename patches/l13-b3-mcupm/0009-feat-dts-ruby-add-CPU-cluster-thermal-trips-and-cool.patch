@@ -1,0 +1,132 @@
+From fc21c8b026508ce82bb4fc1833ac44a2a4cb7247 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 07:46:46 +0800
+Subject: [PATCH 9/9] feat(dts): ruby: add CPU cluster thermal trips and
+ cooling maps
+
+Use the vendor mtk_ts_cpu.c default trips (117/100/85/75/65 C) for the
+VP0/VP1 CPU cluster sensors and bind cpufreq-cpu0/cpu6 with a linear
+4/7/10/15 cooling-state ramp.  No hardware protection threshold is
+changed.
+
+Verified on boot-l13-b5a: both zones report the five trips, the CPU
+cooling devices register, and an emulated 70 C moves cpufreq-cpu0 to
+state 1 while capping scaling_max_freq at 1.903 GHz; clearing the
+emulation restores 2.0 GHz, tainted=0.
+---
+ .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  | 94 +++++++++++++++++++
+ 1 file changed, 94 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index 7c2698328..4e516c0cd 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -298,11 +298,105 @@ vp0-thermal {
+ 			polling-delay = <1000>;
+ 			polling-delay-passive = <200>;
+ 			thermal-sensors = <&lvts_ap MT6877_AP_VP0>;
++
++			trips {
++				vp0_alert0: vp0-alert0 {
++					temperature = <65000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++				vp0_alert1: vp0-alert1 {
++					temperature = <75000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++				vp0_alert2: vp0-alert2 {
++					temperature = <85000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++				vp0_alert3: vp0-alert3 {
++					temperature = <100000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++				vp0_crit: vp0-crit {
++					temperature = <117000>;
++					hysteresis = <0>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&vp0_alert0>;
++					cooling-device = <&cpu0 0 4>;
++				};
++				map1 {
++					trip = <&vp0_alert1>;
++					cooling-device = <&cpu0 0 7>;
++				};
++				map2 {
++					trip = <&vp0_alert2>;
++					cooling-device = <&cpu0 0 10>;
++				};
++				map3 {
++					trip = <&vp0_alert3>;
++					cooling-device = <&cpu0 0 15>;
++				};
++			};
+ 		};
+ 		vp1-thermal {
+ 			polling-delay = <1000>;
+ 			polling-delay-passive = <200>;
+ 			thermal-sensors = <&lvts_ap MT6877_AP_VP1>;
++
++			trips {
++				vp1_alert0: vp1-alert0 {
++					temperature = <65000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++				vp1_alert1: vp1-alert1 {
++					temperature = <75000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++				vp1_alert2: vp1-alert2 {
++					temperature = <85000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++				vp1_alert3: vp1-alert3 {
++					temperature = <100000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++				vp1_crit: vp1-crit {
++					temperature = <117000>;
++					hysteresis = <0>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&vp1_alert0>;
++					cooling-device = <&cpu6 0 4>;
++				};
++				map1 {
++					trip = <&vp1_alert1>;
++					cooling-device = <&cpu6 0 7>;
++				};
++				map2 {
++					trip = <&vp1_alert2>;
++					cooling-device = <&cpu6 0 10>;
++				};
++				map3 {
++					trip = <&vp1_alert3>;
++					cooling-device = <&cpu6 0 15>;
++				};
++			};
+ 		};
+ 		vpu0-thermal {
+ 			polling-delay = <1000>;
+-- 
+2.53.0
+

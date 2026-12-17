@@ -1,0 +1,32 @@
+From 14204f23bb285ed2a990bbb17dbc6862b2768492 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 22:23:48 +0800
+Subject: [PATCH] arm64: dts: mediatek: ruby: disable MT6359 gauge in favour of
+ BQ28Z610
+
+The ruby board uses the TI BQ28Z610 on i2c11 as its fuel gauge (vendor
+sets DISABLE_MTKBATTERY and use-ti-gauge).  With both the MT6359 gauge
+and the BQ28Z610 exposed, userspace shows two battery devices with
+conflicting capacities (95% vs 90%).  Disable the MT6359 gauge node so
+bq28z610-0 is the only battery power supply.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+index 2ff1ba9a2..5e2fedfd0 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+@@ -781,6 +781,7 @@ pmic_efuse {
+ 
+ 			gauge {
+ 				compatible = "mediatek,mt6359-gauge";
++				status = "disabled";
+ 				io-channels = <&mt6359auxadc 0>;
+ 				io-channel-names = "voltage";
+ 				monitored-battery = <&ruby_battery>;
+-- 
+2.53.0
+

@@ -1,0 +1,67 @@
+From 883c2c3737833c865ccc15f0b2f51ce9c9f469ee Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:18:24 +0800
+Subject: [PATCH 2/7] dt-bindings: memory: mediatek: add MT6877 SMI compatibles
+
+Add the MT6877 SMI common and larb compatibles. MT6877 uses the
+generation-2 SMI with gals clocks and sparse larb IDs, so list it with
+the gals variant and require mediatek,larb-id.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ .../bindings/memory-controllers/mediatek,smi-common.yaml      | 4 +++-
+ .../bindings/memory-controllers/mediatek,smi-larb.yaml        | 2 ++
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-common.yaml b/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-common.yaml
+index 0762e0ff6..4034c3af1 100644
+--- a/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-common.yaml
++++ b/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-common.yaml
+@@ -16,7 +16,7 @@ description: |
+   MediaTek SMI have two generations of HW architecture, here is the list
+   which generation the SoCs use:
+   generation 1: mt2701 and mt7623.
+-  generation 2: mt2712, mt6779, mt8167, mt8173, mt8183, mt8186, mt8188, mt8192 and mt8195.
++  generation 2: mt2712, mt6779, mt6877, mt8167, mt8173, mt8183, mt8186, mt8188, mt8192 and mt8195.
+ 
+   There's slight differences between the two SMI, for generation 2, the
+   register which control the iommu port is at each larb's register base. But
+@@ -33,6 +33,7 @@ properties:
+           - mediatek,mt2712-smi-common
+           - mediatek,mt6779-smi-common
+           - mediatek,mt6795-smi-common
++          - mediatek,mt6877-smi-common
+           - mediatek,mt6893-smi-common
+           - mediatek,mt8167-smi-common
+           - mediatek,mt8173-smi-common
+@@ -130,6 +131,7 @@ allOf:
+         compatible:
+           enum:
+             - mediatek,mt6779-smi-common
++            - mediatek,mt6877-smi-common
+             - mediatek,mt8183-smi-common
+             - mediatek,mt8186-smi-common
+             - mediatek,mt8192-smi-common
+diff --git a/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-larb.yaml b/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-larb.yaml
+index 2e7fac4b5..2c69d4ed5 100644
+--- a/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-larb.yaml
++++ b/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-larb.yaml
+@@ -21,6 +21,7 @@ properties:
+           - mediatek,mt2712-smi-larb
+           - mediatek,mt6779-smi-larb
+           - mediatek,mt6795-smi-larb
++          - mediatek,mt6877-smi-larb
+           - mediatek,mt6893-smi-larb
+           - mediatek,mt8167-smi-larb
+           - mediatek,mt8173-smi-larb
+@@ -117,6 +118,7 @@ allOf:
+               - mediatek,mt2701-smi-larb
+               - mediatek,mt2712-smi-larb
+               - mediatek,mt6779-smi-larb
++              - mediatek,mt6877-smi-larb
+               - mediatek,mt8186-smi-larb
+               - mediatek,mt8188-smi-larb
+               - mediatek,mt8192-smi-larb
+-- 
+2.53.0
+

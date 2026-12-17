@@ -1,0 +1,7 @@
+*.img
+*.log
+*.tar.gz
+*.zip
+artifacts/
+build/
+logs/

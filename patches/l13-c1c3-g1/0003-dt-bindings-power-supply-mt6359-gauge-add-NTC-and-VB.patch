@@ -1,0 +1,37 @@
+From 46ced06dd5a0f77c006e3bd49b4ef63bd00f9730 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 18:45:11 +0800
+Subject: [PATCH 3/8] dt-bindings: power: supply: mt6359-gauge: add NTC and
+ VBIF channels
+
+The gauge now decodes the battery NTC through the BAT_TEMP AUXADC
+channel and uses VBIF as the NTC pull-up reference.  Document the extra
+io-channels and their names.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ .../bindings/power/supply/mediatek,mt6359-gauge.yaml          | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/devicetree/bindings/power/supply/mediatek,mt6359-gauge.yaml b/Documentation/devicetree/bindings/power/supply/mediatek,mt6359-gauge.yaml
+index ba1302d9e..b87cd71b2 100644
+--- a/Documentation/devicetree/bindings/power/supply/mediatek,mt6359-gauge.yaml
++++ b/Documentation/devicetree/bindings/power/supply/mediatek,mt6359-gauge.yaml
+@@ -23,11 +23,13 @@ properties:
+     const: mediatek,mt6359-gauge
+ 
+   io-channels:
+-    maxItems: 1
++    maxItems: 3
+ 
+   io-channel-names:
+     items:
+       - const: voltage
++      - const: temp
++      - const: vbif
+ 
+   monitored-battery:
+     description: phandle to a simple-battery with OCV-capacity tables.
+-- 
+2.53.0
+

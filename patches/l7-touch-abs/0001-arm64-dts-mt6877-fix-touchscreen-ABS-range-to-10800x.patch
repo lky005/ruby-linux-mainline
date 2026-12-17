@@ -1,0 +1,33 @@
+From 734ab94efe6b3f3315c6438574b525c737278651 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 07:38:35 +0800
+Subject: [PATCH] arm64: dts: mt6877: fix touchscreen ABS range to 10800x24000
+
+The GT9916R firmware reports coordinates in a 10x panel-pixel space
+(the iOS bring-up notes record ABS 10800x24000 for the same panel).
+Declaring the panel resolution (1080x2400) as the ABS range made every
+touch normalize 4-9x outside the output layout, so phoc computed an
+invalid layout position and silently dropped all touch events before
+forwarding them to the Wayland clients.
+---
+ arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index 121be1765..a6b83b5af 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -219,8 +219,8 @@ touchscreen@0 {
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&touch_pins>;
+ 		spi-max-frequency = <5000000>;
+-		touchscreen-size-x = <1080>;
+-		touchscreen-size-y = <2400>;
++		touchscreen-size-x = <10800>;
++		touchscreen-size-y = <24000>;
+ 	};
+ };
+ 
+-- 
+2.53.0
+

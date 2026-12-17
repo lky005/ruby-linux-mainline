@@ -1,0 +1,32 @@
+From b66a9d39f2e95e3016b829c465aa642332b6c3f5 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 18:28:23 +0800
+Subject: [PATCH 3/3] arm64: dts: mt6877: ruby: add MT6359 power-off node
+
+Add the poweroff child node to the MT6359 PMIC node in the lk-adapt
+DTS so the new MT6359 pwrc driver can bind.
+
+The lk-adapt shell is a local-only, NON-UPSTREAMABLE build input for
+the LK boot chain and must stay out of the upstream series.
+---
+ arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+index 96ed78622..31e927bda 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+@@ -751,6 +751,10 @@ pmic-oc-debug {
+ 				compatible = "mediatek,pmic-oc-debug";
+ 			};
+ 
++			poweroff {
++				compatible = "mediatek,mt6359-pwrc";
++			};
++
+ 			mt-pmic {
+ 				compatible = "mediatek,mt-pmic";
+ 				interrupt-names = "pwrkey", "pwrkey_r", "homekey", "homekey_r", "bat_h", "bat_l", "fg_cur_h", "fg_cur_l";
+-- 
+2.53.0
+

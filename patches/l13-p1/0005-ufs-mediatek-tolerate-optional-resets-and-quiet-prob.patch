@@ -1,0 +1,61 @@
+From 26051bbb3bce3ddd2b1d3b50fa9f0325416fcd16 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 17:05:30 +0800
+Subject: [PATCH 5/6] ufs: mediatek: tolerate optional resets and quiet probe
+ defer logs
+
+Use optional reset controls so a missing mphy_rst (not wired on MT6877)
+does not log an error. Lower the optional ti,syscon-reset and PHY
+EPROBE_DEFER notices to debug, and report real probe failures through
+dev_err_probe().
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/ufs/host/ufs-mediatek.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/ufs/host/ufs-mediatek.c b/drivers/ufs/host/ufs-mediatek.c
+index a26a55015..7c29384f5 100644
+--- a/drivers/ufs/host/ufs-mediatek.c
++++ b/drivers/ufs/host/ufs-mediatek.c
+@@ -227,7 +227,7 @@ static void ufs_mtk_init_reset_control(struct ufs_hba *hba,
+ 				       struct reset_control **rc,
+ 				       char *str)
+ {
+-	*rc = devm_reset_control_get(hba->dev, str);
++	*rc = devm_reset_control_get_optional(hba->dev, str);
+ 	if (IS_ERR(*rc)) {
+ 		dev_info(hba->dev, "Failed to get reset control %s: %ld\n",
+ 			 str, PTR_ERR(*rc));
+@@ -315,8 +315,8 @@ static int ufs_mtk_bind_mphy(struct ufs_hba *hba)
+ 		 * In that case we would like to return EPROBE_DEFER code.
+ 		 */
+ 		err = -EPROBE_DEFER;
+-		dev_info(dev,
+-			 "%s: required phy hasn't probed yet. err = %d\n",
++		dev_dbg(dev,
++			"%s: required phy hasn't probed yet. err = %d\n",
+ 			__func__, err);
+ 	} else if (IS_ERR(host->mphy)) {
+ 		err = PTR_ERR(host->mphy);
+@@ -2418,7 +2418,7 @@ static int ufs_mtk_probe(struct platform_device *pdev)
+ 	reset_node = of_find_compatible_node(NULL, NULL,
+ 					     "ti,syscon-reset");
+ 	if (!reset_node) {
+-		dev_notice(dev, "find ti,syscon-reset fail\n");
++		dev_dbg(dev, "find ti,syscon-reset fail\n");
+ 		goto skip_reset;
+ 	}
+ 	reset_pdev = of_find_device_by_node(reset_node);
+@@ -2458,7 +2458,7 @@ static int ufs_mtk_probe(struct platform_device *pdev)
+ 	/* perform generic probe */
+ 	err = ufshcd_pltfrm_init(pdev, &ufs_hba_mtk_vops);
+ 	if (err) {
+-		dev_err(dev, "probe failed %d\n", err);
++		dev_err_probe(dev, err, "probe failed\n");
+ 		goto out;
+ 	}
+ 
+-- 
+2.53.0
+

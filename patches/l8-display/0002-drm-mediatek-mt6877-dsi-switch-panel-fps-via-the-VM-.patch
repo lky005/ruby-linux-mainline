@@ -1,0 +1,129 @@
+From ec7197c85f10ce17971e6f4fa49c6ee0f82a8713 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:16:25 +0800
+Subject: [PATCH] drm/mediatek: mt6877-dsi: switch panel fps via the VM command
+ channel
+
+The 0x2F refresh switch was queued as a CMD-mode packet from
+bridge atomic_enable, before the video stream starts.  On MT6877 that
+transfer always times out (-62) in this window, while the same path
+works during the panel init sequence.
+
+Mirror the vendor dynamic-fps path instead: arm DSI_VM_CMD_CON and
+raise DSI_START.VM_CMD_START so the packet is inserted at the next VFP
+while video keeps running.  Clear VM_CMD_START first to create the
+rising edge the vendor vm_start sequence relies on, and poll
+INTSTA.VM_CMD_DONE with a 100 ms budget so a full 120 Hz frame fits
+(readl_poll_timeout takes microseconds).  Also send a real DCS
+short-write-with-parameter packet (0x15) rather than a parameterless
+short write.
+
+Tested on Xiaomi ruby (MT6877, m16_36_02_0b panel): runtime 60<->120 Hz
+switching via wlr-randr, DSI_VFP_NL reads 2452/20 for the two modes,
+ten round trips without VM timeouts or display errors.
+---
+ drivers/gpu/drm/mediatek/mtk_dsi.c | 51 +++++++++++++++++++++++++++---
+ 1 file changed, 47 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index ed107ca60..ca4525ecd 100644
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -33,6 +33,7 @@
+ #include "mtk_drm_drv.h"
+ 
+ #define DSI_START		0x00
++#define VM_CMD_START		BIT(16)
+ 
+ #define DSI_INTEN		0x08
+ 
+@@ -42,6 +43,7 @@
+ #define TE_RDY_INT_FLAG			BIT(2)
+ #define VM_DONE_INT_FLAG		BIT(3)
+ #define EXT_TE_RDY_INT_FLAG		BIT(4)
++#define VM_CMD_DONE_INT_FLAG		BIT(5)
+ #define DSI_BUSY			BIT(31)
+ 
+ #define DSI_CON_CTRL		0x10
+@@ -911,6 +913,45 @@ static void mtk_dsi_bridge_atomic_disable(struct drm_bridge *bridge,
+ 	mtk_output_dsi_disable(dsi);
+ }
+ 
++/*
++ * VM command channel: inserts a short DCS packet at the next VFP while the
++ * video stream keeps running.  The panel 0x2F refresh switch cannot go
++ * through the CMD-mode queue once the stream is up; the vendor driver
++ * drives dynamic fps through this same path.
++ */
++static int mtk_dsi_send_vm_cmd(struct mtk_dsi *dsi,
++			       const struct mipi_dsi_msg *msg)
++{
++	const u8 *tx = msg->tx_buf;
++	u32 reg_val = (msg->type << 8) | VM_CMD_EN | TS_VFP_EN;
++	u32 sta;
++	int ret;
++
++	if (!msg->tx_len || msg->tx_len > 2)
++		return -EOPNOTSUPP;
++
++	reg_val |= tx[0] << 16;
++	if (msg->tx_len == 2)
++		reg_val |= tx[1] << 24;
++
++	/* DSI_INTSTA bits are write-zero-to-clear. */
++	mtk_dsi_mask(dsi, DSI_INTSTA, VM_CMD_DONE_INT_FLAG, 0);
++
++	writel(reg_val, dsi->regs + dsi->driver_data->reg_vm_cmd_off);
++	mtk_dsi_mask(dsi, DSI_START, VM_CMD_START, 0);
++	mtk_dsi_mask(dsi, DSI_START, VM_CMD_START, VM_CMD_START);
++
++	ret = readl_poll_timeout(dsi->regs + DSI_INTSTA, sta,
++				 sta & VM_CMD_DONE_INT_FLAG, 10, 100000);
++	if (ret) {
++		drm_warn(dsi->bridge.dev, "Wait DSI VM command done timeout\n");
++		return ret;
++	}
++
++	mtk_dsi_mask(dsi, DSI_INTSTA, VM_CMD_DONE_INT_FLAG, 0);
++	return 0;
++}
++
+ /*
+  * Vendor DCS 0x2F: 120/90 Hz -> 0x01. 60 Hz is the panel power-on default
+  * programmed by the init table, so no command is sent for it.
+@@ -919,7 +960,7 @@ static void mtk_dsi_set_fps(struct mtk_dsi *dsi)
+ {
+ 	u8 fps[2] = { 0x2f, 0x01 };
+ 	struct mipi_dsi_msg msg = {
+-		.type = MIPI_DSI_DCS_SHORT_WRITE,
++		.type = MIPI_DSI_DCS_SHORT_WRITE_PARAM,
+ 		.tx_len = sizeof(fps),
+ 		.tx_buf = fps,
+ 	};
+@@ -928,7 +969,7 @@ static void mtk_dsi_set_fps(struct mtk_dsi *dsi)
+ 	if (dsi->vrefresh < 90)
+ 		return;
+ 
+-	ret = dsi->host.ops->transfer(&dsi->host, &msg);
++	ret = mtk_dsi_send_vm_cmd(dsi, &msg);
+ 	if (ret < 0)
+ 		dev_warn(dsi->dev, "failed to set panel fps: %d\n", ret);
+ }
+@@ -945,10 +986,12 @@ static void mtk_dsi_bridge_atomic_enable(struct drm_bridge *bridge,
+ 	 * mtk_dsi_poweron() already reset the engine and programmed the
+ 	 * VM/VDO timing; reset happens while the source is not producing
+ 	 * (mtk_crtc defers its start for DSI outputs), keeping the DSC
+-	 * stream aligned from its first byte.  Start video, then source.
++	 * stream aligned from its first byte.  The 0x2F refresh switch is
++	 * sent through the VM command channel, which is triggered by VFP,
++	 * so start the video stream first.
+ 	 */
+-	mtk_dsi_set_fps(dsi);
+ 	mtk_output_dsi_enable(dsi);
++	mtk_dsi_set_fps(dsi);
+ 	if (dsi->bridge.encoder && dsi->bridge.encoder->crtc)
+ 		mtk_crtc_stream_start(dsi->bridge.encoder->crtc);
+ }
+-- 
+2.53.0
+

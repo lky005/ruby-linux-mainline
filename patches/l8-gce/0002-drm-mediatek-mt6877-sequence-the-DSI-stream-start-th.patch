@@ -1,0 +1,561 @@
+From 0c47da795da9a5c1727de2951d597e50c7265351 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 17:46:53 +0800
+Subject: [PATCH] drm/mediatek: mt6877: sequence the DSI stream start through
+ the GCE
+
+The L7 workaround started the deferred stream sources from the DSI
+bridge via mtk_crtc_stream_start(), a cross-driver call that cannot go
+upstream.
+
+Replace it with the vendor order expressed in hardware: power the DSI
+and reset its engine before any source runs, then queue a one-shot
+CMDQ packet on the test thread (22) that waits for the DSI frame-start
+event (SOF, so the first frame still receives data) and starts the
+RDMA inside the packet with the vendor WRITE_S subsys encoding.  The
+classic WRITE and the address-mode write both fault the interconnect
+when targeting display MMIO, while address mode is fine for DRAM.  The
+other path comps are started by CPU; only the byte source is gated.  A
+500 ms watchdog falls back to the CPU start if the packet never
+completes.
+
+Verified on Xiaomi ruby: cold boot, three clean reboots, two hard
+resets, DPMS wake and 60<->120 Hz round trips with zero display
+faults; GCE releases the source ~125 ms after the packet was queued
+(panel prepare window).
+---
+ .../boot/dts/mediatek/mt6877-display.dtsi     |   5 +-
+ drivers/gpu/drm/mediatek/mtk_crtc.c           | 223 ++++++++++++++++--
+ drivers/gpu/drm/mediatek/mtk_ddp_comp.c       |   1 +
+ drivers/gpu/drm/mediatek/mtk_ddp_comp.h       |   1 +
+ drivers/gpu/drm/mediatek/mtk_disp_drv.h       |   2 +
+ drivers/gpu/drm/mediatek/mtk_disp_rdma.c      |  80 +++++++
+ drivers/gpu/drm/mediatek/mtk_drm_drv.h        |   1 -
+ drivers/gpu/drm/mediatek/mtk_dsi.c            |  21 +-
+ 8 files changed, 302 insertions(+), 32 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+index 146ca413e..d171a4365 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+@@ -12,7 +12,9 @@ mmsys: syscon@14000000 {
+ 		compatible = "mediatek,mt6877-mmsys", "syscon";
+ 		reg = <0 0x14000000 0 0x1000>;
+ 		mboxes = <&gce 0 CMDQ_THR_PRIO_HIGHEST>,
+-			 <&gce 1 CMDQ_THR_PRIO_HIGHEST>;
++			 <&gce 1 CMDQ_THR_PRIO_HIGHEST>,
++			 <&gce 22 CMDQ_THR_PRIO_HIGHEST>,
++			 <&gce 23 CMDQ_THR_PRIO_HIGHEST>;
+ 		mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0 0x1000>;
+ 		#clock-cells = <1>;
+ 		#reset-cells = <1>;
+@@ -44,6 +46,7 @@ rdma0: rdma@14007000 {
+ 			     "mediatek,mt8183-disp-rdma";
+ 		reg = <0 0x14007000 0 0x1000>;
+ 		interrupts = <GIC_SPI 301 IRQ_TYPE_LEVEL_HIGH>;
++		mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0x7000 0x1000>;
+ 		clocks = <&mmsys CLK_MM_DISP_RDMA0>;
+ 	};
+ 
+diff --git a/drivers/gpu/drm/mediatek/mtk_crtc.c b/drivers/gpu/drm/mediatek/mtk_crtc.c
+index 4a2ce53aa..ed521c2fa 100644
+--- a/drivers/gpu/drm/mediatek/mtk_crtc.c
++++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
+@@ -5,9 +5,11 @@
+ 
+ #include <linux/clk.h>
+ #include <linux/dma-mapping.h>
++#include <linux/ktime.h>
+ #include <linux/mailbox_controller.h>
+ #include <linux/of.h>
+ #include <linux/pm_runtime.h>
++#include <linux/workqueue.h>
+ #include <linux/soc/mediatek/mtk-cmdq.h>
+ #include <linux/soc/mediatek/mtk-mmsys.h>
+ #include <linux/soc/mediatek/mtk-mutex.h>
+@@ -22,9 +24,22 @@
+ 
+ #include "mtk_crtc.h"
+ #include "mtk_ddp_comp.h"
++#include "mtk_disp_drv.h"
+ #include "mtk_drm_drv.h"
+ #include "mtk_plane.h"
+ 
++/* Two mailbox threads per CRTC serve the main config client; the next
++ * two are the one-shot stream-start channels.
++ */
++/* Position in the mmsys mboxes list; the DT entry supplies thread 22. */
++#define MTK_CRTC_STREAM_MBOX_BASE	2
++
++/* GCE event raised at the DSI frame start (mt6877-gce.h).  Waiting
++ * for the frame boundary gives the source the whole first frame to
++ * fill the FIFO, exactly like the vendor start order.
++ */
++#define MT6877_GCE_EVENT_DSI0_SOF	398
++
+ /*
+  * struct mtk_crtc - MediaTek specific crtc structure.
+  * @base: crtc object.
+@@ -56,6 +71,12 @@ struct mtk_crtc {
+ 	u32				cmdq_event;
+ 	u32				cmdq_vblank_cnt;
+ 	wait_queue_head_t		cb_blocking_queue;
++
++	struct cmdq_client		stream_client;
++	struct cmdq_pkt			stream_pkt;
++	ktime_t				stream_start_ts;
++	struct delayed_work		stream_fallback_work;
++	bool				stream_start_armed;
+ #endif
+ 
+ 	struct device			*mmsys_dev;
+@@ -138,6 +159,15 @@ static void mtk_crtc_destroy(struct drm_crtc *crtc)
+ 		mbox_free_channel(mtk_crtc->cmdq_client.chan);
+ 		mtk_crtc->cmdq_client.chan = NULL;
+ 	}
++
++	if (mtk_crtc->stream_client.chan) {
++		cancel_delayed_work_sync(&mtk_crtc->stream_fallback_work);
++		mbox_flush(mtk_crtc->stream_client.chan, 1000);
++		cmdq_pkt_destroy(&mtk_crtc->stream_client,
++				 &mtk_crtc->stream_pkt);
++		mbox_free_channel(mtk_crtc->stream_client.chan);
++		mtk_crtc->stream_client.chan = NULL;
++	}
+ #endif
+ 
+ 	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
+@@ -338,6 +368,104 @@ static void ddp_cmdq_cb(struct mbox_client *cl, void *mssg)
+ }
+ #endif
+ 
++#if IS_REACHABLE(CONFIG_MTK_CMDQ)
++static void mtk_crtc_stream_cmdq_cb(struct mbox_client *cl, void *mssg)
++{
++	struct cmdq_cb_data *data = mssg;
++	struct mtk_crtc *mtk_crtc = container_of(cl, struct mtk_crtc,
++						  stream_client.client);
++	u64 us = ktime_us_delta(ktime_get(), mtk_crtc->stream_start_ts);
++
++	mtk_crtc->stream_start_armed = false;
++	if (data->sta)
++		dev_warn(mtk_crtc->base.dev->dev,
++			 "stream start packet aborted (%d)\n", data->sta);
++	else
++		dev_info(mtk_crtc->base.dev->dev,
++			 "stream sources started by GCE after %llu us\n",
++			 us);
++}
++
++static void mtk_crtc_stream_fallback_work(struct work_struct *work)
++{
++	struct mtk_crtc *mtk_crtc = container_of(to_delayed_work(work),
++						  struct mtk_crtc,
++						  stream_fallback_work);
++	int i;
++
++	if (!mtk_crtc->stream_start_armed)
++		return;
++
++	dev_warn(mtk_crtc->base.dev->dev,
++		 "stream start packet did not complete, fallback to CPU\n");
++	mtk_crtc->stream_start_armed = false;
++	if (mtk_crtc->stream_client.chan)
++		mbox_flush(mtk_crtc->stream_client.chan, 100);
++	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
++		struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[i];
++
++		if (comp->funcs && comp->funcs->start_cmdq)
++			mtk_ddp_comp_start(comp);
++	}
++}
++
++/*
++ * Hold the stream sources until the DSI has sent its first frame:
++ * GCE waits for the mt6877 DSI0 frame-done event and then starts the
++ * start_cmdq comps by absolute address.  Legacy WFE and PA writes
++ * only: the subsys decode and the register POLL opcode are not
++ * usable from the application GCE on this SoC.
++ */
++static int mtk_crtc_stream_gce_start(struct mtk_crtc *mtk_crtc)
++{
++	struct cmdq_pkt *pkt = &mtk_crtc->stream_pkt;
++	struct mbox_chan *chan = mtk_crtc->stream_client.chan;
++	int i, ret;
++
++	if (!chan)
++		return -ENODEV;
++
++	if (mbox_flush(chan, 1000))
++		return -EBUSY;
++
++	pkt->cmd_buf_size = 0;
++	cmdq_pkt_clear_event(pkt, MT6877_GCE_EVENT_DSI0_SOF);
++	ret = cmdq_pkt_wfe(pkt, MT6877_GCE_EVENT_DSI0_SOF, false);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
++		struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[i];
++
++		if (!comp->funcs || !comp->funcs->start_cmdq)
++			continue;
++		ret = comp->funcs->start_cmdq(comp->dev, pkt);
++		if (ret)
++			return ret;
++	}
++	cmdq_pkt_eoc(pkt);
++
++	dma_sync_single_for_device(chan->mbox->dev, pkt->pa_base,
++				   pkt->cmd_buf_size, DMA_TO_DEVICE);
++	ret = pm_runtime_resume_and_get(chan->mbox->dev);
++	if (ret < 0)
++		return ret;
++
++	mtk_crtc->stream_start_armed = true;
++	mtk_crtc->stream_start_ts = ktime_get();
++	ret = mbox_send_message(chan, pkt);
++	if (ret < 0) {
++		mtk_crtc->stream_start_armed = false;
++		return ret;
++	}
++	mbox_client_txdone(chan, 0);
++	schedule_delayed_work(&mtk_crtc->stream_fallback_work,
++			      msecs_to_jiffies(500));
++
++	return 0;
++}
++#endif
++
+ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
+ {
+ 	struct drm_crtc *crtc = &mtk_crtc->base;
+@@ -348,8 +476,8 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
+ 	unsigned int width, height, vrefresh, bpc = MTK_MAX_BPC;
+ 	int ret;
+ 	int i;
+-	/* L7.7: DSI outputs defer the DDP start until the DSI video start. */
+-	bool defer_start = false;
++	/* DSI outputs sequence the stream sources behind the video start. */
++	bool dsi_output = false;
+ 
+ 	if (WARN_ON(!crtc->state))
+ 		return -EINVAL;
+@@ -370,7 +498,7 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
+ 			    bpc > connector->display_info.bpc)
+ 				bpc = connector->display_info.bpc;
+ 			if (encoder->encoder_type == DRM_MODE_ENCODER_DSI)
+-				defer_start = true;
++				dsi_output = true;
+ 		}
+ 		drm_connector_list_iter_end(&conn_iter);
+ 	}
+@@ -414,8 +542,45 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
+ 			mtk_ddp_comp_bgclr_in_on(comp);
+ 
+ 		mtk_ddp_comp_config(comp, width, height, vrefresh, bpc, NULL);
+-		if (!defer_start)
+-			mtk_ddp_comp_start(comp);
++	}
++
++	/*
++	 * For DSI outputs power the DSI first (engine reset before any
++	 * stream source runs) and let GCE hold the stream sources until
++	 * the DSI has delivered its first frame; the sources must not
++	 * feed the DSI FIFO before the video path consumes it (vendor
++	 * trigger order).  Without a usable GCE channel the sources start
++	 * right after the DSI.
++	 */
++	if (dsi_output) {
++		struct mtk_ddp_comp *dsi_comp =
++			mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1];
++		bool gce_started = false;
++
++		dev_info(dev->dev, "hw_init dsi path: chan=%d\n",
++			 !!mtk_crtc->stream_client.chan);
++		mtk_ddp_comp_start(dsi_comp);
++		if (of_device_is_compatible(dsi_comp->dev->of_node,
++					    "mediatek,mt6877-dsi")) {
++			mtk_dsi_video_stop(dsi_comp->dev);
++#if IS_REACHABLE(CONFIG_MTK_CMDQ)
++			if (!mtk_crtc_stream_gce_start(mtk_crtc))
++				gce_started = true;
++#endif
++		}
++
++		/* Start every comp that GCE does not gate; only the byte
++		 * source (start_cmdq, RDMA) waits for the first frame.
++		 */
++		for (i = 0; i < mtk_crtc->ddp_comp_nr - 1; i++) {
++			struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[i];
++
++			if (!gce_started || !comp->funcs->start_cmdq)
++				mtk_ddp_comp_start(comp);
++		}
++	} else {
++		for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
++			mtk_ddp_comp_start(mtk_crtc->ddp_comp[i]);
+ 	}
+ 
+ 	/* Initially configure all planes */
+@@ -444,24 +609,6 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
+ 	return ret;
+ }
+ 
+-/*
+- * Start the display byte-stream source (RDMA/DSC) for DSI outputs.  See
+- * mtk_crtc_ddp_hw_init(): the start is deferred until mtk_dsi has reset
+- * its engine and re-latched the video timing, so the DSC stream begins
+- * while the DSI FIFO is empty and stays byte-aligned (vendor invariant).
+- */
+-void mtk_crtc_stream_start(struct drm_crtc *crtc)
+-{
+-	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
+-	int i;
+-
+-	if (!mtk_crtc->enabled)
+-		return;
+-
+-	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
+-		mtk_ddp_comp_start(mtk_crtc->ddp_comp[i]);
+-}
+-
+ static void mtk_crtc_ddp_hw_fini(struct mtk_crtc *mtk_crtc)
+ {
+ 	struct drm_device *drm = mtk_crtc->base.dev;
+@@ -469,6 +616,14 @@ static void mtk_crtc_ddp_hw_fini(struct mtk_crtc *mtk_crtc)
+ 	unsigned long flags;
+ 	int i;
+ 
++#if IS_REACHABLE(CONFIG_MTK_CMDQ)
++	/* Abort a stream-start packet that never saw the first frame. */
++	if (mtk_crtc->stream_client.chan) {
++		cancel_delayed_work_sync(&mtk_crtc->stream_fallback_work);
++		mbox_flush(mtk_crtc->stream_client.chan, 1000);
++	}
++#endif
++
+ 	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
+ 		mtk_ddp_comp_stop(mtk_crtc->ddp_comp[i]);
+ 		if (i == 1)
+@@ -1181,6 +1336,28 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
+ 		/* for sending blocking cmd in crtc disable */
+ 		init_waitqueue_head(&mtk_crtc->cb_blocking_queue);
+ 	}
++
++	mtk_crtc->stream_client.client.dev = mtk_crtc->mmsys_dev;
++	mtk_crtc->stream_client.client.tx_block = false;
++	mtk_crtc->stream_client.client.knows_txdone = true;
++	mtk_crtc->stream_client.client.rx_callback = mtk_crtc_stream_cmdq_cb;
++	INIT_DELAYED_WORK(&mtk_crtc->stream_fallback_work,
++			  mtk_crtc_stream_fallback_work);
++	mtk_crtc->stream_client.chan =
++		mbox_request_channel(&mtk_crtc->stream_client.client,
++				     MTK_CRTC_STREAM_MBOX_BASE +
++				     drm_crtc_index(&mtk_crtc->base));
++	if (IS_ERR(mtk_crtc->stream_client.chan)) {
++		dev_dbg(dev, "mtk_crtc %d no stream mbox channel\n",
++			drm_crtc_index(&mtk_crtc->base));
++		mtk_crtc->stream_client.chan = NULL;
++	} else if (cmdq_pkt_create(&mtk_crtc->stream_client,
++				   &mtk_crtc->stream_pkt, PAGE_SIZE)) {
++		dev_dbg(dev, "mtk_crtc %d stream cmdq packet failed\n",
++			drm_crtc_index(&mtk_crtc->base));
++		mbox_free_channel(mtk_crtc->stream_client.chan);
++		mtk_crtc->stream_client.chan = NULL;
++	}
+ #endif
+ 
+ 	if (conn_routes) {
+diff --git a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c b/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
+index df2b7ec01..65111fb5f 100644
+--- a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
++++ b/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
+@@ -524,6 +524,7 @@ static const struct mtk_ddp_comp_funcs ddp_rdma = {
+ 	.clk_disable = mtk_rdma_clk_disable,
+ 	.config = mtk_rdma_config,
+ 	.start = mtk_rdma_start,
++	.start_cmdq = mtk_rdma_start_cmdq,
+ 	.stop = mtk_rdma_stop,
+ 	.register_vblank_cb = mtk_rdma_register_vblank_cb,
+ 	.unregister_vblank_cb = mtk_rdma_unregister_vblank_cb,
+diff --git a/drivers/gpu/drm/mediatek/mtk_ddp_comp.h b/drivers/gpu/drm/mediatek/mtk_ddp_comp.h
+index 3f3d43f43..aeff4f35f 100644
+--- a/drivers/gpu/drm/mediatek/mtk_ddp_comp.h
++++ b/drivers/gpu/drm/mediatek/mtk_ddp_comp.h
+@@ -57,6 +57,7 @@ struct mtk_ddp_comp_funcs {
+ 		       unsigned int h, unsigned int vrefresh,
+ 		       unsigned int bpc, struct cmdq_pkt *cmdq_pkt);
+ 	void (*start)(struct device *dev);
++	int (*start_cmdq)(struct device *dev, struct cmdq_pkt *cmdq_pkt);
+ 	void (*stop)(struct device *dev);
+ 	void (*register_vblank_cb)(struct device *dev,
+ 				   void (*vblank_cb)(void *),
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_drv.h b/drivers/gpu/drm/mediatek/mtk_disp_drv.h
+index 679d413bf..1419c45fa 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_drv.h
++++ b/drivers/gpu/drm/mediatek/mtk_disp_drv.h
+@@ -48,6 +48,7 @@ void mtk_dpi_stop(struct device *dev);
+ unsigned int mtk_dpi_encoder_index(struct device *dev);
+ 
+ void mtk_dsi_ddp_start(struct device *dev);
++void mtk_dsi_video_stop(struct device *dev);
+ void mtk_dsi_ddp_stop(struct device *dev);
+ unsigned int mtk_dsi_encoder_index(struct device *dev);
+ 
+@@ -151,6 +152,7 @@ void mtk_rdma_layer_config(struct device *dev, unsigned int idx,
+ 			   struct mtk_plane_state *state,
+ 			   struct cmdq_pkt *cmdq_pkt);
+ void mtk_rdma_start(struct device *dev);
++int mtk_rdma_start_cmdq(struct device *dev, struct cmdq_pkt *cmdq_pkt);
+ void mtk_rdma_stop(struct device *dev);
+ void mtk_rdma_register_vblank_cb(struct device *dev,
+ 				 void (*vblank_cb)(void *),
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_rdma.c b/drivers/gpu/drm/mediatek/mtk_disp_rdma.c
+index c9d41d75e..2fa81d863 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_rdma.c
++++ b/drivers/gpu/drm/mediatek/mtk_disp_rdma.c
+@@ -176,6 +176,86 @@ void mtk_rdma_start(struct device *dev)
+ 			 RDMA_ENGINE_EN);
+ }
+ 
++/* Vendor instruction byte layout: arg_c:16 | arg_b:16 | arg_a:16 |
++ * s_op:5 | types:3 | op:8, packed little endian.
++ */
++static int mtk_rdma_cmdq_append(struct cmdq_pkt *pkt, u16 arg_c, u16 arg_b,
++				u16 arg_a, u8 s_op, u8 op)
++{
++	u64 inst = (u64)arg_c | ((u64)arg_b << 16) | ((u64)arg_a << 32) |
++		    ((u64)(s_op & 0x1f) << 48) | ((u64)op << 56);
++
++	if (pkt->cmd_buf_size + CMDQ_INST_SIZE > pkt->buf_size)
++		return -ENOMEM;
++	*(u64 *)((u8 *)pkt->va_base + pkt->cmd_buf_size) = inst;
++	pkt->cmd_buf_size += CMDQ_INST_SIZE;
++	return 0;
++}
++
++/* Subsys MMIO write, identical to the vendor cmdq_pkt_write_value()
++ * encoding (MASK(~mask) + WRITE_S_W_MASK with subsys in s_op).
++ */
++static int mtk_rdma_cmdq_write_mask(struct cmdq_pkt *pkt, u8 subsys,
++				    u16 offset, u32 value, u32 mask)
++{
++	int ret;
++
++	if (mask != GENMASK(31, 0)) {
++		ret = mtk_rdma_cmdq_append(pkt, (u16)~mask, (u16)(~mask >> 16),
++					   0, 0, CMDQ_CODE_MASK);
++		if (ret)
++			return ret;
++	} else {
++		return -EINVAL;
++	}
++
++	return mtk_rdma_cmdq_append(pkt, (u16)value, (u16)(value >> 16),
++				    offset, subsys, CMDQ_CODE_WRITE_S_MASK);
++}
++
++/* The mt6877 application GCE writes MMIO only via the WRITE_S subsys
++ * form; the classic WRITE and the address mode both fault the bus.
++ * Mirror the vendor mtk_rdma_start() sequence exactly.
++ */
++int mtk_rdma_start_cmdq(struct device *dev, struct cmdq_pkt *cmdq_pkt)
++{
++	struct mtk_disp_rdma *rdma = dev_get_drvdata(dev);
++	u8 subsys;
++	u16 base;
++	int ret;
++
++	if (rdma->cmdq_reg.subsys == CMDQ_SUBSYS_INVALID)
++		return -EINVAL;
++	subsys = rdma->cmdq_reg.subsys;
++	base = rdma->cmdq_reg.offset;
++
++	/* RDMA_SIZE_CON_0: select the display matrix */
++	ret = mtk_rdma_cmdq_write_mask(cmdq_pkt, subsys,
++				       base + DISP_REG_RDMA_SIZE_CON_0,
++				       0, 0xff0000);
++	if (ret)
++		return ret;
++
++	/* RDMA_INT_ENABLE: frame start/end, eof abnormal, fifo, line */
++	ret = mtk_rdma_cmdq_write_mask(cmdq_pkt, subsys,
++				       base + DISP_REG_RDMA_INT_ENABLE,
++				       RDMA_FRAME_START_INT | RDMA_FRAME_END_INT |
++				       RDMA_EOF_ABNORMAL_INT |
++				       RDMA_FIFO_UNDERFLOW_INT |
++				       RDMA_TARGET_LINE_INT,
++				       RDMA_FRAME_START_INT | RDMA_FRAME_END_INT |
++				       RDMA_EOF_ABNORMAL_INT |
++				       RDMA_FIFO_UNDERFLOW_INT |
++				       RDMA_TARGET_LINE_INT);
++	if (ret)
++		return ret;
++
++	/* RDMA_GLOBAL_CON: engine enable */
++	return mtk_rdma_cmdq_write_mask(cmdq_pkt, subsys,
++					base + DISP_REG_RDMA_GLOBAL_CON,
++					RDMA_ENGINE_EN, RDMA_ENGINE_EN);
++}
++
+ void mtk_rdma_stop(struct device *dev)
+ {
+ 	rdma_update_bits(dev, DISP_REG_RDMA_GLOBAL_CON, RDMA_ENGINE_EN, 0);
+diff --git a/drivers/gpu/drm/mediatek/mtk_drm_drv.h b/drivers/gpu/drm/mediatek/mtk_drm_drv.h
+index bf32800db..5f322cfa7 100644
+--- a/drivers/gpu/drm/mediatek/mtk_drm_drv.h
++++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.h
+@@ -68,7 +68,6 @@ struct mtk_drm_private {
+ 	struct mtk_drm_private **all_drm_private;
+ };
+ 
+-void mtk_crtc_stream_start(struct drm_crtc *crtc);
+ 
+ extern struct platform_driver mtk_disp_aal_driver;
+ extern struct platform_driver mtk_disp_ccorr_driver;
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index ca4525ecd..700a281ca 100644
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -984,16 +984,13 @@ static void mtk_dsi_bridge_atomic_enable(struct drm_bridge *bridge,
+ 
+ 	/*
+ 	 * mtk_dsi_poweron() already reset the engine and programmed the
+-	 * VM/VDO timing; reset happens while the source is not producing
+-	 * (mtk_crtc defers its start for DSI outputs), keeping the DSC
+-	 * stream aligned from its first byte.  The 0x2F refresh switch is
+-	 * sent through the VM command channel, which is triggered by VFP,
+-	 * so start the video stream first.
++	 * VM/VDO timing while the stream sources were still held by the
++	 * CRTC, keeping the DSC stream aligned from its first byte.  The
++	 * 0x2F refresh switch is sent through the VM command channel,
++	 * which is triggered by VFP, so start the video stream first.
+ 	 */
+ 	mtk_output_dsi_enable(dsi);
+ 	mtk_dsi_set_fps(dsi);
+-	if (dsi->bridge.encoder && dsi->bridge.encoder->crtc)
+-		mtk_crtc_stream_start(dsi->bridge.encoder->crtc);
+ }
+ 
+ static void mtk_dsi_bridge_atomic_pre_enable(struct drm_bridge *bridge,
+@@ -1076,6 +1073,16 @@ void mtk_dsi_ddp_start(struct device *dev)
+ 	mtk_dsi_poweron(dsi);
+ }
+ 
++/* Halt the video stream; the CRTC re-arms its deferred source start
++ * on the next enable and must not see frames from a previous run.
++ */
++void mtk_dsi_video_stop(struct device *dev)
++{
++	struct mtk_dsi *dsi = dev_get_drvdata(dev);
++
++	mtk_dsi_stop(dsi);
++}
++
+ void mtk_dsi_ddp_stop(struct device *dev)
+ {
+ 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+-- 
+2.53.0
+

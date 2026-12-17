@@ -1,0 +1,41 @@
+From 561770c850a0582750f9804dfbdadd5c0529a645 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 21:08:36 +0800
+Subject: [PATCH 4/4] power: supply: mt6359-gauge: fix trailing newline and
+ binding license
+
+Add the missing newline at EOF of the driver and use the dual
+GPL-2.0-only OR BSD-2-Clause license for the DT binding, as checkpatch
+requests for binding documents.
+
+Safety-Review: docs/en/safety.md (L9 gauge, read-only)
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ .../devicetree/bindings/power/supply/mediatek,mt6359-gauge.yaml | 2 +-
+ drivers/power/supply/mt6359-gauge.c                             | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/power/supply/mediatek,mt6359-gauge.yaml b/Documentation/devicetree/bindings/power/supply/mediatek,mt6359-gauge.yaml
+index ae81e811f..ba1302d9e 100644
+--- a/Documentation/devicetree/bindings/power/supply/mediatek,mt6359-gauge.yaml
++++ b/Documentation/devicetree/bindings/power/supply/mediatek,mt6359-gauge.yaml
+@@ -1,4 +1,4 @@
+-# SPDX-License-Identifier: GPL-2.0-only
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+ %YAML 1.2
+ ---
+ $id: http://devicetree.org/schemas/power/supply/mediatek,mt6359-gauge.yaml#
+diff --git a/drivers/power/supply/mt6359-gauge.c b/drivers/power/supply/mt6359-gauge.c
+index 6e9ef7d01..9c2ea837c 100644
+--- a/drivers/power/supply/mt6359-gauge.c
++++ b/drivers/power/supply/mt6359-gauge.c
+@@ -365,4 +365,4 @@ static struct platform_driver mt6359_gauge_driver = {
+ module_platform_driver(mt6359_gauge_driver);
+ 
+ MODULE_DESCRIPTION("MediaTek MT6359 PMIC fuel gauge (read-only)");
+-MODULE_LICENSE("GPL");
+\ No newline at end of file
++MODULE_LICENSE("GPL");
+-- 
+2.53.0
+

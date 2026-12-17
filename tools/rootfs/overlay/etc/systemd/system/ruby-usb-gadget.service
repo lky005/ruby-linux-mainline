@@ -1,0 +1,14 @@
+[Unit]
+Description=ruby USB NCM gadget (configfs)
+DefaultDependencies=no
+After=sys-kernel-config.mount sysinit.target
+Before=network-pre.target
+Wants=sys-kernel-config.mount
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ruby-usb-gadget.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

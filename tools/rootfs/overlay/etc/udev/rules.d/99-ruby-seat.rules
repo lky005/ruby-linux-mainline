@@ -1,0 +1,3 @@
+# ruby: ensure input event nodes get seat/uaccess tags even when the parent
+# input* device add event is processed after the child.
+SUBSYSTEM=="input", KERNEL=="event*", TAG+="seat", TAG+="uaccess"

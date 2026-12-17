@@ -1,0 +1,57 @@
+From 20cd9c10e2222e7a2da30b2d02fa771080c45519 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 17:39:53 +0800
+Subject: [PATCH 4/4] drm/mediatek: mtk_dsi: request IRQ before registering the
+ DSI host
+
+mipi_dsi_host_register() creates the panel device and probes it
+synchronously. The panel probe attaches to the DSI host, which calls
+component_add() and completes the DRM master bind from inside
+mtk_dsi_host_attach(). DRM client setup then runs the first atomic
+commit during mipi_dsi_host_register(), before mtk_dsi_probe() has
+called devm_request_irq().
+
+Once the DSI controller is attached to the DISP power domain, probe
+ordering changes so that all other DRM components are already present
+when the DSI host registers. The first panel command issued by the
+synchronous commit then waits forever for CMD_DONE and times out after
+2 seconds (-62), leaving the display dead.
+
+Request the IRQ before mipi_dsi_host_register() so the handler is
+installed before the panel probe and DRM bind can issue any DSI
+command.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/gpu/drm/mediatek/mtk_dsi.c | 12 +++++-------
+ 1 file changed, 5 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index 406c2c836..eb3db2046 100644
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -1459,16 +1459,14 @@ static int mtk_dsi_probe(struct platform_device *pdev)
+ 
+ 	platform_set_drvdata(pdev, dsi);
+ 
+-	ret = mipi_dsi_host_register(&dsi->host);
+-	if (ret < 0)
+-		return dev_err_probe(dev, ret, "Failed to register DSI host\n");
+-
+ 	ret = devm_request_irq(&pdev->dev, irq_num, mtk_dsi_irq,
+ 			       IRQF_TRIGGER_NONE, dev_name(&pdev->dev), dsi);
+-	if (ret) {
+-		mipi_dsi_host_unregister(&dsi->host);
++	if (ret)
+ 		return dev_err_probe(&pdev->dev, ret, "Failed to request DSI irq\n");
+-	}
++
++	ret = mipi_dsi_host_register(&dsi->host);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "Failed to register DSI host\n");
+ 
+ 	dsi->bridge.of_node = dev->of_node;
+ 	dsi->bridge.ops = DRM_BRIDGE_OP_MODES;
+-- 
+2.53.0
+

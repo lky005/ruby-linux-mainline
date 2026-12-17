@@ -1,0 +1,60 @@
+From f1ba6ceb951afa64055b5fe10845a4c54efc0662 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 22:52:49 +0800
+Subject: [PATCH 6/7] clk: mediatek: mt6877-mfgao: log each measured rate once
+ per boot
+
+The GPU boosts between OPPs frequently; avoid logging the FQMTR result on
+every transition by remembering up to four distinct programmed rates per
+PLL.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/clk/mediatek/clk-mt6877-mfgao.c | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/clk/mediatek/clk-mt6877-mfgao.c b/drivers/clk/mediatek/clk-mt6877-mfgao.c
+index eb0df458b..973dbf70a 100644
+--- a/drivers/clk/mediatek/clk-mt6877-mfgao.c
++++ b/drivers/clk/mediatek/clk-mt6877-mfgao.c
+@@ -54,7 +54,8 @@ struct mfgao_pll {
+ 	u32 fmeter_id;
+ 	unsigned long rate;
+ 	unsigned long measured_rate;
+-	unsigned long logged_rate;
++	unsigned long logged_rates[4];
++	u8 num_logged_rates;
+ 	u32 pcw;
+ 	u32 posdiv;
+ 	bool prepared;
+@@ -135,6 +136,7 @@ static int mfgao_pll_program(struct mfgao_pll *pll)
+ 	u32 posdiv = mfgao_pll_posdiv_for_rate(pll->rate);
+ 	u32 pcw = mfgao_pll_pcw(pll->rate, posdiv);
+ 	u32 val;
++	int i;
+ 
+ 	val = SDM_PCW_CHG | (posdiv << POSDIV_SHIFT) | pcw;
+ 	writel(val, pll->base + pll->con1_ofs);
+@@ -148,13 +150,17 @@ static int mfgao_pll_program(struct mfgao_pll *pll)
+ 	pll->prepared = true;
+ 
+ 	pll->measured_rate = mfgao_pll_measure_rate(pll);
+-	if (pll->rate != pll->logged_rate) {
++	for (i = 0; i < pll->num_logged_rates; i++)
++		if (pll->logged_rates[i] == pll->rate)
++			break;
++	if (i == pll->num_logged_rates) {
++		if (pll->num_logged_rates < ARRAY_SIZE(pll->logged_rates))
++			pll->logged_rates[pll->num_logged_rates++] = pll->rate;
+ 		dev_info(pll->dev,
+ 			 "%s: requested %lu Hz programmed %lu Hz measured %lu Hz\n",
+ 			 pll->name, pll->rate,
+ 			 mfgao_pll_rate_from_pcw(pcw, posdiv),
+ 			 pll->measured_rate);
+-		pll->logged_rate = pll->rate;
+ 	}
+ 	return 0;
+ }
+-- 
+2.53.0
+

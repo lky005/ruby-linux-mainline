@@ -1,0 +1,43 @@
+From dd66b9ff0e67e59565be1c92eac8ced8e97a45a5 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:26:00 +0800
+Subject: [PATCH 2/9] arm64: dts: mt6877: ruby: wire the MCUPM mailbox
+ interrupts
+
+The LK-adapted mcupm node only carries interrupt-names; add the matching
+GIC_SPI 24..31 lines (same as the vendor dts) so mtk_mbox_probe() can
+request the mailbox IRQs.  With this the MCUPM transport comes up cleanly:
+
+  mcupm_ipidev (with 8 IPI) has registered.
+  MCUPM is ready to service IPI
+
+Validated on device: kernel boots, tainted=0, no PMIC cold reset, the
+little cluster sweeps 500..2000MHz exactly and the big cluster stays at
+the B0 650MHz lock.  CPU DVFS is still on mediatek-cpufreq (stage 1).
+---
+ arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index 80f152db2..740ead667 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -463,4 +463,15 @@ vbuck4 {
+  */
+ &{/mcupm@c540000} {
+ 	status = "okay";
++
++	/* The LK-adapted node only carries interrupt-names; the vendor dts has
++	 * the matching GIC_SPI 24..31 lines for the eight mailboxes. */
++	interrupts = <GIC_SPI 24 IRQ_TYPE_LEVEL_HIGH>,
++		     <GIC_SPI 25 IRQ_TYPE_LEVEL_HIGH>,
++		     <GIC_SPI 26 IRQ_TYPE_LEVEL_HIGH>,
++		     <GIC_SPI 27 IRQ_TYPE_LEVEL_HIGH>,
++		     <GIC_SPI 28 IRQ_TYPE_LEVEL_HIGH>,
++		     <GIC_SPI 29 IRQ_TYPE_LEVEL_HIGH>,
++		     <GIC_SPI 30 IRQ_TYPE_LEVEL_HIGH>,
++		     <GIC_SPI 31 IRQ_TYPE_LEVEL_HIGH>;
+ };
+-- 
+2.53.0
+

@@ -1,0 +1,2605 @@
+From 212ce51a95d0ecdd13287166735a10e65067d61d Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:08:33 +0800
+Subject: [PATCH 1/9] soc: mediatek: add TinySys MBOX/IPI and MCUPM transport
+ for mt6877
+
+Port the MediaTek TinySys mailbox (MBOX) framework and a slim IPI layer
+that talks to the mailbox directly instead of through RPMsg, plus an
+MCUPM client driver that brings up the transport, registers the IPI
+channels and runs the platform init handshake.
+
+The MCUPM firmware is loaded by the bootloader; the AP only needs the
+mailbox transport to reach it.  This is the groundwork for handing CPU
+DVFS to the MCUPM firmware (the vendor path), which avoids the AP writing
+the big-core PLL/PMIC directly (that path cold-resets the PMIC on ruby).
+
+Stage 1 enables the mcupm node only; CPU DVFS stays on mediatek-cpufreq
+as before, so the private mailbox ABI can be validated on its own.  The
+MCUPM-backed cpufreq driver is included but not yet bound (no
+mediatek,mt6877-mcupm-dvfs node in the DTB).
+
+Pin tables are copied byte for byte from the vendor mcupm_ipi_table.h;
+the WFI_S csram offset (0x37c + cluster*4) matches both the vendor
+cpuhvfs_set_dvfs() and the A34x mainline-style driver.
+
+Builds clean (W=1) and links into a full arm64 Image.
+---
+ .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  |  12 +
+ drivers/cpufreq/Kconfig                       |  10 +
+ drivers/cpufreq/Makefile                      |   1 +
+ drivers/cpufreq/mtk-mcupm-cpufreq.c           | 246 +++++
+ drivers/soc/mediatek/Kconfig                  |  28 +
+ drivers/soc/mediatek/Makefile                 |   3 +
+ drivers/soc/mediatek/mtk-mbox.c               | 839 ++++++++++++++++++
+ drivers/soc/mediatek/mtk-mcupm.c              | 224 +++++
+ drivers/soc/mediatek/mtk_tinysys_ipi.c        | 588 ++++++++++++
+ include/linux/soc/mediatek/mtk-mbox.h         | 293 ++++++
+ include/linux/soc/mediatek/mtk-mcupm.h        |  77 ++
+ include/linux/soc/mediatek/mtk_tinysys_ipi.h  | 147 +++
+ 12 files changed, 2468 insertions(+)
+ create mode 100755 drivers/cpufreq/mtk-mcupm-cpufreq.c
+ create mode 100755 drivers/soc/mediatek/mtk-mbox.c
+ create mode 100755 drivers/soc/mediatek/mtk-mcupm.c
+ create mode 100755 drivers/soc/mediatek/mtk_tinysys_ipi.c
+ create mode 100755 include/linux/soc/mediatek/mtk-mbox.h
+ create mode 100755 include/linux/soc/mediatek/mtk-mcupm.h
+ create mode 100755 include/linux/soc/mediatek/mtk_tinysys_ipi.h
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index 6f8ddc852..80f152db2 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -452,3 +452,15 @@ vbuck4 {
+ &{/spmi@10027000/mt6315@3} {
+ 	reg = <0x03 0x00>;
+ };
++
++/*
++ * L13-B3 stage 1: bring up the MCUPM mailbox transport.
++ *
++ * The MCUPM firmware is already running (loaded by LK).  Enabling this node
++ * only brings up the MBOX transport, registers the IPI channels and runs the
++ * platform init handshake, so we can validate the private ABI without
++ * touching CPU DVFS yet (mediatek-cpufreq keeps running as in B0).
++ */
++&{/mcupm@c540000} {
++	status = "okay";
++};
+diff --git a/drivers/cpufreq/Kconfig b/drivers/cpufreq/Kconfig
+index edc129909..6c105d450 100644
+--- a/drivers/cpufreq/Kconfig
++++ b/drivers/cpufreq/Kconfig
+@@ -365,6 +365,16 @@ config ACPI_CPPC_CPUFREQ_FIE
+ 
+ 	  If in doubt, say N.
+ 
++config MTK_MCUPM_CPUFREQ
++	tristate "MediaTek MCUPM-backed CPUFreq"
++	depends on ARCH_MEDIATEK && MTK_MCUPM
++	depends on CPU_FREQ && PM_OPP
++	help
++	  CPUFreq driver for MediaTek SoCs whose CPU DVFS is owned by the
++	  MCUPM co-processor firmware.  The AP only pushes the target OPP index
++	  into the MCUPM shared SRAM; the firmware applies the calibrated
++	  voltage and frequency.  Say M to build it as a module.
++
+ endif # CPU_FREQ
+ 
+ endmenu
+diff --git a/drivers/cpufreq/Makefile b/drivers/cpufreq/Makefile
+index 6c7a39b7f..9ae7e8a8b 100644
+--- a/drivers/cpufreq/Makefile
++++ b/drivers/cpufreq/Makefile
+@@ -104,3 +104,4 @@ obj-$(CONFIG_LOONGSON3_CPUFREQ)		+= loongson3_cpufreq.o
+ obj-$(CONFIG_SH_CPU_FREQ)		+= sh-cpufreq.o
+ obj-$(CONFIG_SPARC_US2E_CPUFREQ)	+= sparc-us2e-cpufreq.o
+ obj-$(CONFIG_SPARC_US3_CPUFREQ)		+= sparc-us3-cpufreq.o
++obj-$(CONFIG_MTK_MCUPM_CPUFREQ) += mtk-mcupm-cpufreq.o
+diff --git a/drivers/cpufreq/mtk-mcupm-cpufreq.c b/drivers/cpufreq/mtk-mcupm-cpufreq.c
+new file mode 100755
+index 000000000..bc75c12f4
+--- /dev/null
++++ b/drivers/cpufreq/mtk-mcupm-cpufreq.c
+@@ -0,0 +1,246 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * MediaTek MCUPM-backed CPUFreq driver.
++ *
++ * On MT6877-class SoCs the CPU cluster voltage/frequency pairs are owned by
++ * the MCUPM co-processor firmware (with per-chip EEM calibration).  The AP
++ * therefore never writes PLLs or the CPU PMIC rails directly; it only pushes
++ * the target OPP index into the MCUPM shared SRAM (csram) and the firmware
++ * applies the matching voltage and frequency.
++ *
++ * This driver exposes the standard cpufreq interface and maps each target
++ * frequency to an OPP index written to csram[OFFS_WFI_S + cluster*4].
++ *
++ * Based on the upstream-style driver in Samsung's A34x 6.18 kernel
++ * (mediatek-mcupm-cpufreq) and the vendor cpufreq_v1 hybrid path
++ * (cpuhvfs_set_dvfs()).
++ */
++
++#include <linux/cpu.h>
++#include <linux/cpufreq.h>
++#include <linux/cpumask.h>
++#include <linux/io.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/platform_device.h>
++#include <linux/pm_opp.h>
++#include <linux/soc/mediatek/mtk-mcupm.h>
++#include <linux/soc/mediatek/mtk_tinysys_ipi.h>
++
++/* csram layout (vendor cpufreq_v1 hybrid). */
++#define OFFS_WFI_S		0x037c
++#define OFFS_CUR_FREQ_S		0x0354
++
++/* CH_S_CPU_DVFS init command (vendor mtk_cpufreq_hybrid.h). */
++#define IPI_DVFS_INIT		1
++
++struct mcupm_cpufreq_ipi_data {
++	u32 cmd;
++	union {
++		struct {
++			u32 arg[3];
++		} set_fv;
++	} u;
++};
++
++struct mcupm_cpu_dvfs_info {
++	struct cpumask cpus;
++	struct device *cpu_dev;
++	struct list_head list;
++	void __iomem *csram_base;
++	unsigned int cluster;
++};
++
++static LIST_HEAD(dvfs_info_list);
++
++static struct mcupm_cpu_dvfs_info *mcupm_dvfs_lookup(int cpu)
++{
++	struct mcupm_cpu_dvfs_info *info;
++	struct list_head *pos;
++
++	list_for_each(pos, &dvfs_info_list) {
++		info = list_entry(pos, struct mcupm_cpu_dvfs_info, list);
++		if (cpumask_test_cpu(cpu, &info->cpus))
++			return info;
++	}
++	return NULL;
++}
++
++static int mcupm_cpufreq_set_target(struct cpufreq_policy *policy,
++				    unsigned int index)
++{
++	struct mcupm_cpu_dvfs_info *info = policy->driver_data;
++
++	writel_relaxed(index, info->csram_base +
++		       (OFFS_WFI_S + info->cluster * 4));
++	arch_set_freq_scale(policy->related_cpus,
++			    policy->freq_table[index].frequency,
++			    policy->cpuinfo.max_freq);
++
++	return 0;
++}
++
++static unsigned int mcupm_cpufreq_get(unsigned int cpu)
++{
++	struct mcupm_cpu_dvfs_info *info = mcupm_dvfs_lookup(cpu);
++	struct cpufreq_policy *policy;
++
++	if (!info)
++		return 0;
++
++	policy = cpufreq_cpu_get_raw(cpu);
++	if (!policy || !policy->freq_table)
++		return 0;
++
++	/* The firmware keeps csram current-freq index in sync. */
++	return policy->freq_table[readl_relaxed(info->csram_base +
++			(OFFS_CUR_FREQ_S + info->cluster * 4))].frequency;
++}
++
++static int mcupm_cpu_dvfs_info_init(struct mcupm_cpu_dvfs_info *info, int cpu)
++{
++	int ret;
++
++	ret = dev_pm_opp_of_get_sharing_cpus(info->cpu_dev, &info->cpus);
++	if (ret)
++		return ret;
++
++	return dev_pm_opp_of_cpumask_add_table(&info->cpus);
++}
++
++static void mcupm_cpu_dvfs_info_release(struct mcupm_cpu_dvfs_info *info)
++{
++	dev_pm_opp_of_cpumask_remove_table(&info->cpus);
++}
++
++static int mcupm_cpufreq_init(struct cpufreq_policy *policy)
++{
++	struct mcupm_cpu_dvfs_info *info;
++	struct cpufreq_frequency_table *freq_table;
++	int ret;
++
++	info = mcupm_dvfs_lookup(policy->cpu);
++	if (!info)
++		return -EINVAL;
++
++	ret = dev_pm_opp_init_cpufreq_table(info->cpu_dev, &freq_table);
++	if (ret)
++		return ret;
++
++	cpumask_copy(policy->cpus, &info->cpus);
++	policy->driver_data = info;
++	policy->freq_table = freq_table;
++	policy->transition_delay_us = 1000;
++
++	return 0;
++}
++
++static void mcupm_cpufreq_exit(struct cpufreq_policy *policy)
++{
++	struct mcupm_cpu_dvfs_info *info = policy->driver_data;
++
++	dev_pm_opp_free_cpufreq_table(info->cpu_dev, &policy->freq_table);
++}
++
++static struct cpufreq_driver mcupm_cpufreq_driver = {
++	.flags		= CPUFREQ_HAVE_GOVERNOR_PER_POLICY |
++			  CPUFREQ_IS_COOLING_DEV,
++	.verify		= cpufreq_generic_frequency_table_verify,
++	.target_index	= mcupm_cpufreq_set_target,
++	.get		= mcupm_cpufreq_get,
++	.init		= mcupm_cpufreq_init,
++	.exit		= mcupm_cpufreq_exit,
++	.register_em	= cpufreq_register_em_with_opp,
++	.name		= "mcupm-cpufreq",
++};
++
++static int mcupm_cpufreq_probe(struct platform_device *pdev)
++{
++	struct mcupm_cpu_dvfs_info *info;
++	struct mcupm_cpufreq_ipi_data ipi = { 0 };
++	struct list_head *pos, *tmp;
++	struct device *cpu_dev;
++	int cpu, ret, cluster = 0;
++
++	/* Hand DVFS control to the firmware and wait for the handshake. */
++	ret = mtk_ipi_register(&mcupm_ipidev, CH_S_CPU_DVFS, NULL, NULL, &ipi);
++	if (ret) {
++		dev_err(&pdev->dev, "CH_S_CPU_DVFS register failed: %d\n", ret);
++		return ret;
++	}
++
++	ipi.cmd = IPI_DVFS_INIT;
++	ipi.u.set_fv.arg[0] = 1;
++	ret = mtk_ipi_send_compl(&mcupm_ipidev, CH_S_CPU_DVFS,
++				 IPI_SEND_POLLING, &ipi,
++				 sizeof(ipi) / MBOX_SLOT_SIZE, 2000);
++	if (ret) {
++		dev_err(&pdev->dev, "DVFS init IPI failed: %d\n", ret);
++		return ret;
++	}
++
++	for_each_possible_cpu(cpu) {
++		if (mcupm_dvfs_lookup(cpu))
++			continue;
++
++		info = devm_kzalloc(&pdev->dev, sizeof(*info), GFP_KERNEL);
++		if (!info) {
++			ret = -ENOMEM;
++			goto release;
++		}
++
++		cpu_dev = get_cpu_device(cpu);
++		if (!cpu_dev) {
++			ret = -ENODEV;
++			goto release;
++		}
++		info->cpu_dev = cpu_dev;
++
++		ret = mcupm_cpu_dvfs_info_init(info, cpu);
++		if (ret)
++			goto release;
++
++		info->csram_base = of_iomap(pdev->dev.of_node, 0);
++		if (!info->csram_base) {
++			ret = -ENOMEM;
++			goto release;
++		}
++		info->cluster = cluster++;
++
++		list_add(&info->list, &dvfs_info_list);
++	}
++
++	ret = cpufreq_register_driver(&mcupm_cpufreq_driver);
++	if (ret)
++		goto release;
++
++	return 0;
++
++release:
++	list_for_each_safe(pos, tmp, &dvfs_info_list) {
++		info = list_entry(pos, struct mcupm_cpu_dvfs_info, list);
++		mcupm_cpu_dvfs_info_release(info);
++		list_del(pos);
++	}
++	return ret;
++}
++
++static const struct of_device_id mcupm_cpufreq_of_match[] = {
++	{ .compatible = "mediatek,mt6877-mcupm-dvfs" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mcupm_cpufreq_of_match);
++
++static struct platform_driver mcupm_cpufreq_platdrv = {
++	.probe		= mcupm_cpufreq_probe,
++	.driver = {
++		.name		= "mcupm-cpufreq",
++		.of_match_table	= mcupm_cpufreq_of_match,
++	},
++};
++module_platform_driver(mcupm_cpufreq_platdrv);
++
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("MediaTek MCUPM-backed CPUFreq driver");
+diff --git a/drivers/soc/mediatek/Kconfig b/drivers/soc/mediatek/Kconfig
+index d7293977f..ca926ec1d 100644
+--- a/drivers/soc/mediatek/Kconfig
++++ b/drivers/soc/mediatek/Kconfig
+@@ -89,4 +89,32 @@ config MTK_SOCINFO
+ 	  information about the SoC to the userspace including the
+ 	  manufacturer name, marketing name and soc name.
+ 
++config MTK_MBOX
++	tristate "MediaTek TinySys mailbox (MBOX) support"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	depends on HAS_IOMEM
++	help
++	  The MediaTek TinySys mailbox (MBOX) is the shared-memory plus IRQ
++	  transport used by MediaTek tinysys co-processors (SCP, SSPM, MCUPM,
++	  ADSP).  Each mailbox exposes a set of "pins" (endpoints) backed by a
++	  slot in a co-processor SRAM window.  This driver provides the generic
++	  send/receive primitives used by the TinySys IPI layer.
++
++config MTK_TINYSYS_IPI
++	tristate "MediaTek TinySys IPI support"
++	depends on MTK_MBOX
++	help
++	  The TinySys IPI layer turns MBOX pin pairs into synchronous or
++	  asynchronous IPC endpoints.  It is the transport used by the SCP,
++	  SSPM and MCUPM clients to talk to their co-processor firmware.
++
++config MTK_MCUPM
++	tristate "MediaTek MCUPM (TinySys MCU) support"
++	depends on MTK_MBOX && MTK_TINYSYS_IPI
++	help
++	  MCUPM is the MediaTek co-processor that owns CPU DVFS, MCDI and the
++	  deep-suspend sequencing on MT6877-class SoCs.  Its firmware is loaded
++	  by the bootloader; this driver brings up the mailbox transport and
++	  runs the platform init handshake so CPU DVFS clients can talk to it.
++
+ endmenu
+diff --git a/drivers/soc/mediatek/Makefile b/drivers/soc/mediatek/Makefile
+index 0665573e3..f88909f1e 100644
+--- a/drivers/soc/mediatek/Makefile
++++ b/drivers/soc/mediatek/Makefile
+@@ -9,3 +9,6 @@ obj-$(CONFIG_MTK_MMSYS) += mtk-mmsys.o
+ obj-$(CONFIG_MTK_MMSYS) += mtk-mutex.o
+ obj-$(CONFIG_MTK_SVS) += mtk-svs.o
+ obj-$(CONFIG_MTK_SOCINFO) += mtk-socinfo.o
++obj-$(CONFIG_MTK_MBOX) += mtk-mbox.o
++obj-$(CONFIG_MTK_TINYSYS_IPI) += mtk_tinysys_ipi.o
++obj-$(CONFIG_MTK_MCUPM) += mtk-mcupm.o
+diff --git a/drivers/soc/mediatek/mtk-mbox.c b/drivers/soc/mediatek/mtk-mbox.c
+new file mode 100755
+index 000000000..177c6949e
+--- /dev/null
++++ b/drivers/soc/mediatek/mtk-mbox.c
+@@ -0,0 +1,839 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * MediaTek TinySys mailbox (MBOX) framework.
++ *
++ * Ported from the vendor 4.19 driver (drivers/soc/mediatek/mtk-mbox.c).
++ */
++
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/sched/clock.h>
++#include <linux/slab.h>
++#include <linux/soc/mediatek/mtk-mbox.h>
++
++void mtk_memcpy_to_tinysys(void __iomem *dest, const void *src, int size)
++{
++	u32 __iomem *t = dest;
++	const u32 *s = src;
++	int i;
++
++	for (i = 0; i < ((size + 3) >> 2); i++)
++		*t++ = *s++;
++}
++EXPORT_SYMBOL_GPL(mtk_memcpy_to_tinysys);
++
++void mtk_memcpy_from_tinysys(void *dest, const void __iomem *src, int size)
++{
++	u32 *t = dest;
++	const u32 __iomem *s = src;
++	int i;
++
++	for (i = 0; i < ((size + 3) >> 2); i++)
++		*t++ = *s++;
++}
++EXPORT_SYMBOL_GPL(mtk_memcpy_from_tinysys);
++
++int mtk_mbox_write_hd(struct mtk_mbox_device *mbdev, unsigned int mbox,
++		      unsigned int slot, void *msg)
++{
++	struct mtk_mbox_info *minfo;
++	struct mtk_ipi_msg *ipimsg;
++	unsigned int slot_ofs, size;
++	void __iomem *base;
++	unsigned long flags;
++	int len;
++
++	if (!mbdev) {
++		pr_notice("[MBOX] write header fail, dev null\n");
++		return MBOX_PLT_ERR;
++	}
++
++	if (mbox >= mbdev->count || !msg) {
++		pr_notice("[MBOX] write header config err\n");
++		return MBOX_PARA_ERR;
++	}
++
++	minfo = &mbdev->info_table[mbox];
++	base = minfo->base;
++	slot_ofs = slot * MBOX_SLOT_SIZE;
++	size = minfo->slot;
++	ipimsg = msg;
++	len = ipimsg->ipihd.len;
++
++	if (len > size * MBOX_SLOT_SIZE)
++		return MBOX_WRITE_SZ_ERR;
++
++	spin_lock_irqsave(&minfo->mbox_lock, flags);
++	if (mbdev->memcpy_to_tiny) {
++		mbdev->memcpy_to_tiny(base + slot_ofs, ipimsg,
++				      sizeof(struct mtk_ipi_msg_hd));
++		mbdev->memcpy_to_tiny(base + slot_ofs +
++				      sizeof(struct mtk_ipi_msg_hd),
++				      ipimsg->data, len);
++	} else {
++		mtk_memcpy_to_tinysys(base + slot_ofs, ipimsg,
++				      sizeof(struct mtk_ipi_msg_hd));
++		mtk_memcpy_to_tinysys(base + slot_ofs +
++				      sizeof(struct mtk_ipi_msg_hd),
++				      ipimsg->data, len);
++	}
++	minfo->record.write_count++;
++	spin_unlock_irqrestore(&minfo->mbox_lock, flags);
++
++	return MBOX_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_write_hd);
++
++int mtk_mbox_read_hd(struct mtk_mbox_device *mbdev, unsigned int mbox,
++		     unsigned int slot, void *dest)
++{
++	struct mtk_mbox_info *minfo;
++	struct mtk_ipi_msg_hd *ipihd;
++	unsigned int slot_ofs, size;
++	void __iomem *base;
++	unsigned long flags;
++
++	if (!mbdev) {
++		pr_notice("[MBOX] read header fail, dev null\n");
++		return MBOX_PLT_ERR;
++	}
++
++	if (mbox >= mbdev->count || !dest) {
++		pr_notice("[MBOX] read header config err\n");
++		return MBOX_PARA_ERR;
++	}
++
++	minfo = &mbdev->info_table[mbox];
++	base = minfo->base;
++	slot_ofs = slot * MBOX_SLOT_SIZE;
++	size = minfo->slot;
++	ipihd = (struct mtk_ipi_msg_hd *)(base + slot_ofs);
++
++	if (ipihd->len > size * MBOX_SLOT_SIZE)
++		return MBOX_READ_SZ_ERR;
++
++	spin_lock_irqsave(&minfo->mbox_lock, flags);
++	if (mbdev->memcpy_from_tiny)
++		mbdev->memcpy_from_tiny(dest,
++					base + slot_ofs +
++					sizeof(struct mtk_ipi_msg_hd),
++					ipihd->len);
++	else
++		mtk_memcpy_from_tinysys(dest,
++					base + slot_ofs +
++					sizeof(struct mtk_ipi_msg_hd),
++					ipihd->len);
++	spin_unlock_irqrestore(&minfo->mbox_lock, flags);
++
++	return MBOX_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_read_hd);
++
++int mtk_mbox_write(struct mtk_mbox_device *mbdev, unsigned int mbox,
++		   unsigned int slot, void *data, unsigned int len)
++{
++	struct mtk_mbox_info *minfo;
++	unsigned int slot_ofs, size;
++	void __iomem *base;
++	unsigned long flags;
++
++	if (!mbdev) {
++		pr_notice("[MBOX] write fail, dev or ptr null\n");
++		return MBOX_PLT_ERR;
++	}
++
++	if (mbox >= mbdev->count || !data)
++		return MBOX_PARA_ERR;
++
++	minfo = &mbdev->info_table[mbox];
++	base = minfo->base;
++	slot_ofs = slot * MBOX_SLOT_SIZE;
++	size = minfo->slot;
++
++	if (slot > size)
++		return MBOX_WRITE_SZ_ERR;
++
++	spin_lock_irqsave(&minfo->mbox_lock, flags);
++	if (mbdev->memcpy_to_tiny)
++		mbdev->memcpy_to_tiny(base + slot_ofs, data, len);
++	else
++		mtk_memcpy_to_tinysys(base + slot_ofs, data, len);
++	minfo->record.write_count++;
++	spin_unlock_irqrestore(&minfo->mbox_lock, flags);
++
++	return MBOX_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_write);
++
++int mtk_mbox_read(struct mtk_mbox_device *mbdev, unsigned int mbox,
++		  unsigned int slot, void *data, unsigned int len)
++{
++	struct mtk_mbox_info *minfo;
++	unsigned int slot_ofs, size;
++	void __iomem *base;
++	unsigned long flags;
++
++	if (!mbdev || !data) {
++		pr_notice("[MBOX] read fail, dev or ptr null\n");
++		return MBOX_PLT_ERR;
++	}
++
++	if (mbox >= mbdev->count)
++		return MBOX_PARA_ERR;
++
++	minfo = &mbdev->info_table[mbox];
++	base = minfo->base;
++	slot_ofs = slot * MBOX_SLOT_SIZE;
++	size = minfo->slot;
++
++	if (slot > size)
++		return MBOX_READ_SZ_ERR;
++
++	spin_lock_irqsave(&minfo->mbox_lock, flags);
++	if (mbdev->memcpy_from_tiny)
++		mbdev->memcpy_from_tiny(data, base + slot_ofs, len);
++	else
++		mtk_memcpy_from_tinysys(data, base + slot_ofs, len);
++	spin_unlock_irqrestore(&minfo->mbox_lock, flags);
++
++	return MBOX_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_read);
++
++int mtk_mbox_clr_irq(struct mtk_mbox_device *mbdev, unsigned int mbox,
++		     unsigned int irq)
++{
++	struct mtk_mbox_info *minfo;
++
++	if (!mbdev)
++		return MBOX_PLT_ERR;
++
++	if (mbox >= mbdev->count)
++		return MBOX_IRQ_ERR;
++
++	minfo = &mbdev->info_table[mbox];
++	writel(irq, minfo->clr_irq_reg);
++
++	return MBOX_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_clr_irq);
++
++int mtk_mbox_trigger_irq(struct mtk_mbox_device *mbdev, unsigned int mbox,
++			 unsigned int irq)
++{
++	struct mtk_mbox_info *minfo;
++	unsigned long flags;
++
++	if (!mbdev)
++		return MBOX_PLT_ERR;
++
++	if (mbox >= mbdev->count)
++		return MBOX_IRQ_ERR;
++
++	minfo = &mbdev->info_table[mbox];
++	spin_lock_irqsave(&minfo->mbox_lock, flags);
++	writel(irq, minfo->set_irq_reg);
++	minfo->record.trig_irq_count++;
++	spin_unlock_irqrestore(&minfo->mbox_lock, flags);
++
++	return MBOX_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_trigger_irq);
++
++unsigned int mtk_mbox_check_send_irq(struct mtk_mbox_device *mbdev,
++				     unsigned int mbox, unsigned int pin_index)
++{
++	struct mtk_mbox_info *minfo;
++	unsigned int reg, irq_state;
++	unsigned long flags;
++
++	if (!mbdev)
++		return 0;
++
++	if (mbox >= mbdev->count)
++		return 0;
++
++	spin_lock_irqsave(&mbdev->info_table[mbox].mbox_lock, flags);
++	minfo = &mbdev->info_table[mbox];
++	if (minfo->send_status_reg)
++		reg = readl(minfo->send_status_reg);
++	else
++		reg = readl(minfo->set_irq_reg);
++
++	irq_state = reg & BIT(pin_index);
++	if (irq_state)
++		minfo->record.busy_count++;
++	spin_unlock_irqrestore(&mbdev->info_table[mbox].mbox_lock, flags);
++
++	return irq_state;
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_check_send_irq);
++
++unsigned int mtk_mbox_read_recv_irq(struct mtk_mbox_device *mbdev,
++				    unsigned int mbox)
++{
++	struct mtk_mbox_info *minfo;
++
++	if (!mbdev)
++		return 0;
++
++	if (mbox >= mbdev->count)
++		return 0;
++
++	minfo = &mbdev->info_table[mbox];
++	if (minfo->recv_status_reg)
++		return readl(minfo->recv_status_reg);
++
++	return readl(minfo->clr_irq_reg);
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_read_recv_irq);
++
++static int mtk_mbox_set_base_reg(struct mtk_mbox_device *mbdev,
++				 unsigned int mbox, unsigned int addr)
++{
++	struct mtk_mbox_info *minfo;
++
++	if (!mbdev)
++		return MBOX_PLT_ERR;
++
++	if (mbox >= mbdev->count)
++		return MBOX_PARA_ERR;
++
++	minfo = &mbdev->info_table[mbox];
++	writel(addr, minfo->init_base_reg);
++
++	return MBOX_DONE;
++}
++
++int mtk_mbox_set_base_addr(struct mtk_mbox_device *mbdev, unsigned int mbox,
++			   unsigned int addr)
++{
++	struct mtk_mbox_info *minfo;
++	unsigned long flags;
++	int ret;
++
++	if (!mbdev)
++		return MBOX_PLT_ERR;
++
++	if (mbox >= mbdev->count)
++		return MBOX_PARA_ERR;
++
++	minfo = &mbdev->info_table[mbox];
++	spin_lock_irqsave(&minfo->mbox_lock, flags);
++	ret = mtk_mbox_set_base_reg(mbdev, mbox, addr);
++	if (ret != MBOX_DONE) {
++		spin_unlock_irqrestore(&minfo->mbox_lock, flags);
++		return ret;
++	}
++	writel(addr, minfo->base);
++	spin_unlock_irqrestore(&minfo->mbox_lock, flags);
++
++	return MBOX_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_set_base_addr);
++
++int mtk_mbox_cb_register(struct mtk_mbox_device *mbdev, unsigned int pin_offset,
++			 mbox_pin_cb_t mbox_pin_cb, void *prdata)
++{
++	struct mtk_mbox_pin_recv *pin_recv;
++
++	if (!mbdev)
++		return MBOX_PLT_ERR;
++
++	pin_recv = &mbdev->pin_recv_table[pin_offset];
++	pin_recv->mbox_pin_cb = mbox_pin_cb;
++	pin_recv->prdata = prdata;
++
++	return MBOX_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_cb_register);
++
++int mtk_mbox_polling(struct mtk_mbox_device *mbdev, unsigned int mbox,
++		     void *data, struct mtk_mbox_pin_recv *pin_recv)
++{
++	struct mtk_mbox_info *minfo;
++	unsigned int reg, irq_state;
++	unsigned long flags;
++	int ret;
++
++	if (!mbdev)
++		return MBOX_PLT_ERR;
++
++	if (mbox >= mbdev->count)
++		return MBOX_PARA_ERR;
++
++	minfo = &mbdev->info_table[mbox];
++	spin_lock_irqsave(&minfo->mbox_lock, flags);
++	if (pin_recv->lock == MBOX_PIN_BUSY) {
++		spin_unlock_irqrestore(&minfo->mbox_lock, flags);
++		minfo->record.busy_count++;
++		return MBOX_PIN_BUSY;
++	}
++
++	reg = mtk_mbox_read_recv_irq(mbdev, mbox);
++	irq_state = reg & BIT(pin_recv->pin_index);
++	if (!irq_state) {
++		spin_unlock_irqrestore(&minfo->mbox_lock, flags);
++		minfo->record.busy_count++;
++		return MBOX_PIN_BUSY;
++	}
++	ret = mtk_mbox_clr_irq(mbdev, mbox, irq_state);
++	spin_unlock_irqrestore(&minfo->mbox_lock, flags);
++
++	if (ret != MBOX_DONE)
++		return ret;
++
++	ret = mtk_mbox_read(mbdev, mbox, pin_recv->offset, data,
++			    pin_recv->msg_size * MBOX_SLOT_SIZE);
++	if (ret != MBOX_DONE)
++		return ret;
++
++	pin_recv->recv_record.poll_count++;
++	if (mbdev->log_enable)
++		mtk_mbox_dump_recv_pin(mbdev, pin_recv);
++
++	return MBOX_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_polling);
++
++static void mtk_mbox_set_lock(struct mtk_mbox_device *mbdev, unsigned int mbox,
++			      unsigned int lock)
++{
++	struct mtk_mbox_pin_recv *pin_recv;
++	int i;
++
++	for (i = 0; i < mbdev->recv_count; i++) {
++		pin_recv = &mbdev->pin_recv_table[i];
++		if (pin_recv->mbox == mbox)
++			pin_recv->lock = lock;
++	}
++}
++
++static irqreturn_t mtk_mbox_isr(int irq, void *dev_id)
++{
++	const u64 timeout_ns = 50 * 1000 * 1000; /* 50ms */
++	struct mtk_mbox_pin_recv *pin_recv;
++	struct mtk_mbox_info *minfo = dev_id;
++	struct mtk_mbox_device *mbdev = minfo->mbdev;
++	struct mtk_ipi_msg_hd *ipihead;
++	unsigned int mbox = minfo->id;
++	unsigned int irq_status, irq_temp;
++	u64 start_time, end_time, cbtimediff;
++	u32 execute_count = 0;
++	unsigned long flags;
++	int ret = MBOX_DONE;
++	int i;
++
++	start_time = cpu_clock(0);
++
++	spin_lock_irqsave(&minfo->mbox_lock, flags);
++	mtk_mbox_set_lock(mbdev, mbox, MBOX_PIN_BUSY);
++	irq_status = mtk_mbox_read_recv_irq(mbdev, mbox);
++	irq_temp = 0;
++	spin_unlock_irqrestore(&minfo->mbox_lock, flags);
++
++	if (mbdev->pre_cb && mbdev->pre_cb(mbdev->prdata)) {
++		ret = MBOX_PRE_CB_ERR;
++		goto skip;
++	}
++
++	for (i = 0; i < mbdev->recv_count; i++) {
++		pin_recv = &mbdev->pin_recv_table[i];
++		if (pin_recv->mbox != mbox)
++			continue;
++		if (!(BIT(pin_recv->pin_index) & irq_status))
++			continue;
++
++		pin_recv->recv_record.recv_irq_count++;
++		irq_temp |= BIT(pin_recv->pin_index);
++
++		if (!pin_recv->pin_buf) {
++			pr_err("[MBOX] null buf dev=%s ipi_id=%d\n",
++			       mbdev->name, pin_recv->chan_id);
++			BUG_ON(1);
++		}
++
++		if (minfo->opt == MBOX_OPT_QUEUE_DIR ||
++		    minfo->opt == MBOX_OPT_QUEUE_SMEM) {
++			ipihead = (struct mtk_ipi_msg_hd *)
++				(minfo->base + pin_recv->offset * MBOX_SLOT_SIZE);
++			ret = mtk_mbox_read_hd(mbdev, mbox, pin_recv->offset,
++					       pin_recv->pin_buf);
++			if (pin_recv->recv_opt == MBOX_RECV_MESSAGE &&
++			    pin_recv->cb_ctx_opt == MBOX_CB_IN_ISR &&
++			    pin_recv->mbox_pin_cb && ret == MBOX_DONE) {
++				pin_recv->recv_record.pre_timestamp = cpu_clock(0);
++				pin_recv->mbox_pin_cb(ipihead->id,
++						      pin_recv->prdata,
++						      pin_recv->pin_buf,
++						      (unsigned int)ipihead->len);
++				pin_recv->recv_record.post_timestamp = cpu_clock(0);
++				pin_recv->recv_record.cb_count++;
++				execute_count++;
++				cbtimediff = pin_recv->recv_record.post_timestamp -
++					     pin_recv->recv_record.pre_timestamp;
++				if (cbtimediff > timeout_ns)
++					pr_notice("[MBOX] dev=%s ipi_id=%d timeout=%llu\n",
++						  mbdev->name, pin_recv->chan_id,
++						  cbtimediff);
++			}
++		} else {
++			ret = mtk_mbox_read(mbdev, mbox, pin_recv->offset,
++					    pin_recv->pin_buf,
++					    pin_recv->msg_size * MBOX_SLOT_SIZE);
++			if (pin_recv->recv_opt == MBOX_RECV_MESSAGE &&
++			    pin_recv->cb_ctx_opt == MBOX_CB_IN_ISR &&
++			    pin_recv->mbox_pin_cb && ret == MBOX_DONE) {
++				pin_recv->recv_record.pre_timestamp = cpu_clock(0);
++				pin_recv->mbox_pin_cb(pin_recv->chan_id,
++						      pin_recv->prdata,
++						      pin_recv->pin_buf,
++						      pin_recv->msg_size *
++						      MBOX_SLOT_SIZE);
++				pin_recv->recv_record.post_timestamp = cpu_clock(0);
++				pin_recv->recv_record.cb_count++;
++				execute_count++;
++				cbtimediff = pin_recv->recv_record.post_timestamp -
++					     pin_recv->recv_record.pre_timestamp;
++				if (cbtimediff > timeout_ns)
++					pr_notice("[MBOX] dev=%s ipi_id=%d timeout=%llu\n",
++						  mbdev->name, pin_recv->chan_id,
++						  cbtimediff);
++			}
++		}
++
++		if (ret != MBOX_DONE)
++			pr_err("[MBOX ISR] cp to buf fail, dev=%s chan=%d ret=%d\n",
++			       mbdev->name, pin_recv->chan_id, ret);
++		if (mbdev->log_enable)
++			mtk_mbox_dump_recv(mbdev, i);
++	}
++
++	if (mbdev->post_cb && mbdev->post_cb(mbdev->prdata))
++		ret = MBOX_POST_CB_ERR;
++skip:
++	if (ret == MBOX_PRE_CB_ERR)
++		pr_notice("[MBOX ISR] pre_cb error, skip cb, dev=%s ret=%d\n",
++			  mbdev->name, ret);
++	if (ret == MBOX_POST_CB_ERR)
++		pr_notice("[MBOX ISR] post_cb error, dev=%s ret=%d\n",
++			  mbdev->name, ret);
++
++	spin_lock_irqsave(&minfo->mbox_lock, flags);
++	mtk_mbox_clr_irq(mbdev, mbox, irq_temp);
++	mtk_mbox_set_lock(mbdev, mbox, MBOX_DONE);
++	spin_unlock_irqrestore(&minfo->mbox_lock, flags);
++
++	if (irq_temp == 0 && irq_status != 0) {
++		pr_err("[MBOX ISR] dev=%s pin table err, status=%x\n",
++		       mbdev->name, irq_status);
++		for (i = 0; i < mbdev->recv_count; i++)
++			mtk_mbox_dump_recv_pin(mbdev, &mbdev->pin_recv_table[i]);
++	}
++
++	for (i = 0; i < mbdev->recv_count; i++) {
++		pin_recv = &mbdev->pin_recv_table[i];
++		if (pin_recv->mbox != mbox)
++			continue;
++		if (!(BIT(pin_recv->pin_index) & irq_status))
++			continue;
++		if (mbdev->ipi_cb) {
++			mbdev->ipi_cb(pin_recv, mbdev->ipi_priv);
++			pin_recv->recv_record.notify_count++;
++		}
++	}
++
++	end_time = cpu_clock(0);
++	if (end_time - start_time > timeout_ns)
++		pr_notice("[MBOX] start=%llu end=%llu diff=%llu count=%u\n",
++			  start_time, end_time, end_time - start_time,
++			  execute_count);
++
++	return IRQ_HANDLED;
++}
++
++int mtk_smem_init(struct platform_device *pdev, struct mtk_mbox_device *mbdev,
++		  unsigned int mbox, void __iomem *base,
++		  void __iomem *set_irq_reg, void __iomem *clr_irq_reg,
++		  void __iomem *send_status_reg, void __iomem *recv_status_reg)
++{
++	struct mtk_mbox_info *minfo = &mbdev->info_table[mbox];
++	char name[32];
++	int ret;
++
++	minfo->base = base;
++	minfo->set_irq_reg = set_irq_reg;
++	minfo->clr_irq_reg = clr_irq_reg;
++	minfo->send_status_reg = send_status_reg;
++	minfo->recv_status_reg = recv_status_reg;
++	minfo->enable = true;
++	minfo->id = mbox;
++	minfo->mbdev = mbdev;
++	minfo->is64d = 0;
++	spin_lock_init(&minfo->mbox_lock);
++
++	snprintf(name, sizeof(name), "mbox%d", mbox);
++	minfo->irq_num = platform_get_irq_byname(pdev, name);
++	if (minfo->irq_num < 0) {
++		pr_err("MBOX %d can't find IRQ\n", mbox);
++		return MBOX_CONFIG_ERR;
++	}
++
++	ret = request_irq(minfo->irq_num, mtk_mbox_isr, IRQF_TRIGGER_NONE,
++			  "MBOX_ISR", minfo);
++	if (ret) {
++		pr_err("MBOX %d request irq failed: %d\n", mbox, ret);
++		return MBOX_CONFIG_ERR;
++	}
++
++	return MBOX_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_smem_init);
++
++int mtk_mbox_probe(struct platform_device *pdev, struct mtk_mbox_device *mbdev,
++		   unsigned int mbox)
++{
++	struct mtk_mbox_info *minfo = &mbdev->info_table[mbox];
++	struct device *dev = &pdev->dev;
++	struct resource *res;
++	char name[32];
++	int ret;
++
++	snprintf(name, sizeof(name), "mbox%d_base", mbox);
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
++	if (IS_ERR_OR_NULL(res)) {
++		dev_info(dev, "MBOX %s: get resource %s failed\n",
++			 __func__, name);
++	} else {
++		minfo->base = devm_ioremap_resource(dev, res);
++		if (IS_ERR((void const *)minfo->base))
++			dev_info(dev, "MBOX %d can't remap base\n", mbox);
++		minfo->slot = (unsigned int)resource_size(res) / MBOX_SLOT_SIZE;
++	}
++
++	snprintf(name, sizeof(name), "mbox%d_init", mbox);
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
++	if (IS_ERR_OR_NULL(res)) {
++		dev_info(dev, "MBOX %s: get resource %s failed\n",
++			 __func__, name);
++	} else {
++		minfo->init_base_reg = devm_ioremap_resource(dev, res);
++		if (IS_ERR((void const *)minfo->init_base_reg))
++			dev_info(dev, "MBOX %d can't find init reg\n", mbox);
++	}
++
++	snprintf(name, sizeof(name), "mbox%d_set", mbox);
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
++	if (IS_ERR_OR_NULL(res)) {
++		dev_info(dev, "MBOX %s: get resource %s failed\n",
++			 __func__, name);
++	} else {
++		minfo->set_irq_reg = devm_ioremap_resource(dev, res);
++		if (IS_ERR((void const *)minfo->set_irq_reg)) {
++			dev_info(dev, "MBOX %d can't find set reg\n", mbox);
++			goto fail;
++		}
++	}
++
++	snprintf(name, sizeof(name), "mbox%d_clr", mbox);
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
++	if (IS_ERR_OR_NULL(res)) {
++		dev_info(dev, "MBOX %s: get resource %s failed\n",
++			 __func__, name);
++	} else {
++		minfo->clr_irq_reg = devm_ioremap_resource(dev, res);
++		if (IS_ERR((void const *)minfo->clr_irq_reg)) {
++			dev_info(dev, "MBOX %d can't find clr reg\n", mbox);
++			goto fail;
++		}
++	}
++
++	snprintf(name, sizeof(name), "mbox%d_send", mbox);
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
++	if (IS_ERR_OR_NULL(res)) {
++		dev_info(dev, "MBOX %s: get resource %s failed\n",
++			 __func__, name);
++	} else {
++		minfo->send_status_reg = devm_ioremap_resource(dev, res);
++		if (IS_ERR((void const *)minfo->send_status_reg)) {
++			dev_notice(dev, "MBOX %d can't find send status reg\n",
++				   mbox);
++			minfo->send_status_reg = NULL;
++		}
++	}
++
++	snprintf(name, sizeof(name), "mbox%d_recv", mbox);
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
++	if (IS_ERR_OR_NULL(res)) {
++		dev_info(dev, "MBOX %s: get resource %s failed\n",
++			 __func__, name);
++	} else {
++		minfo->recv_status_reg = devm_ioremap_resource(dev, res);
++		if (IS_ERR((void const *)minfo->recv_status_reg)) {
++			dev_notice(dev, "MBOX %d can't find recv status reg\n",
++				   mbox);
++			minfo->recv_status_reg = NULL;
++		}
++	}
++
++	snprintf(name, sizeof(name), "mbox%d", mbox);
++	minfo->irq_num = platform_get_irq_byname(pdev, name);
++	if (minfo->irq_num < 0) {
++		dev_err(dev, "MBOX %d can't find IRQ\n", mbox);
++		goto fail;
++	}
++
++	minfo->enable = true;
++	minfo->id = mbox;
++	minfo->mbdev = mbdev;
++	spin_lock_init(&minfo->mbox_lock);
++
++	ret = request_irq(minfo->irq_num, mtk_mbox_isr, IRQF_TRIGGER_NONE,
++			  "MBOX_ISR", minfo);
++	if (ret) {
++		dev_err(dev, "MBOX %d request irq failed: %d\n", mbox, ret);
++		goto fail;
++	}
++
++	return MBOX_DONE;
++
++fail:
++	return MBOX_CONFIG_ERR;
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_probe);
++
++static void mtk_mbox_print_recv(struct mtk_mbox_device *mbdev,
++				struct mtk_mbox_pin_recv *pin_recv)
++{
++	pr_notice("[MBOX]dev=%s recv mbox=%u off=%u cv_opt=%u ctx_opt=%u mg_sz=%u p_idx=%u id=%u\n",
++		  mbdev->name, pin_recv->mbox, pin_recv->offset,
++		  pin_recv->recv_opt, pin_recv->cb_ctx_opt, pin_recv->msg_size,
++		  pin_recv->pin_index, pin_recv->chan_id);
++	pr_notice("[MBOX]dev=%s recv id=%u poll=%u cv_irq=%u noti=%u cb=%u pre=%lld po=%lld\n",
++		  mbdev->name, pin_recv->chan_id,
++		  pin_recv->recv_record.poll_count,
++		  pin_recv->recv_record.recv_irq_count,
++		  pin_recv->recv_record.notify_count,
++		  pin_recv->recv_record.cb_count,
++		  pin_recv->recv_record.pre_timestamp,
++		  pin_recv->recv_record.post_timestamp);
++}
++
++static void mtk_mbox_print_send(struct mtk_mbox_device *mbdev,
++				struct mtk_mbox_pin_send *pin_send)
++{
++	pr_notice("[MBOX]dev=%s send mbox=%u off=%u s_opt=%u mg_sz=%u p_idx=%u id=%u\n",
++		  mbdev->name, pin_send->mbox, pin_send->offset,
++		  pin_send->send_opt, pin_send->msg_size, pin_send->pin_index,
++		  pin_send->chan_id);
++}
++
++static void mtk_mbox_print_minfo(struct mtk_mbox_device *mbdev,
++				 struct mtk_mbox_info *minfo)
++{
++	pr_notice("[MBOX]dev=%s mbox id=%u slot=%u opt=%u base=%p set_reg=%p clr_reg=%p init_reg=%p s_sta=%p cv_sta=%p\n",
++		  mbdev->name, minfo->id, minfo->slot, minfo->opt, minfo->base,
++		  minfo->set_irq_reg, minfo->clr_irq_reg, minfo->init_base_reg,
++		  minfo->send_status_reg, minfo->recv_status_reg);
++	pr_notice("[MBOX]dev=%s write=%u busy=%u tri_irq=%u\n",
++		  mbdev->name, minfo->record.write_count,
++		  minfo->record.busy_count, minfo->record.trig_irq_count);
++}
++
++void mtk_mbox_dump_all(struct mtk_mbox_device *mbdev)
++{
++	int i;
++
++	if (!mbdev)
++		return;
++
++	pr_notice("[MBOX]dev=%s recv count=%u send count=%u\n",
++		  mbdev->name, mbdev->recv_count, mbdev->send_count);
++
++	for (i = 0; i < mbdev->recv_count; i++)
++		mtk_mbox_print_recv(mbdev, &mbdev->pin_recv_table[i]);
++	for (i = 0; i < mbdev->send_count; i++)
++		mtk_mbox_print_send(mbdev, &mbdev->pin_send_table[i]);
++	for (i = 0; i < mbdev->count; i++)
++		mtk_mbox_print_minfo(mbdev, &mbdev->info_table[i]);
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_dump_all);
++
++void mtk_mbox_dump_recv(struct mtk_mbox_device *mbdev, unsigned int pin)
++{
++	if (mbdev && pin < mbdev->recv_count)
++		mtk_mbox_print_recv(mbdev, &mbdev->pin_recv_table[pin]);
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_dump_recv);
++
++void mtk_mbox_dump_recv_pin(struct mtk_mbox_device *mbdev,
++			    struct mtk_mbox_pin_recv *pin_recv)
++{
++	unsigned int irq_reg;
++
++	if (!mbdev || !pin_recv)
++		return;
++
++	irq_reg = mtk_mbox_read_recv_irq(mbdev, pin_recv->mbox);
++	pr_err("[MBOX]dev=%s mbox=%u recv irq status=%x\n",
++	       mbdev->name, pin_recv->mbox, irq_reg);
++	mtk_mbox_print_recv(mbdev, pin_recv);
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_dump_recv_pin);
++
++void mtk_mbox_dump_send(struct mtk_mbox_device *mbdev, unsigned int pin)
++{
++	if (mbdev && pin < mbdev->send_count)
++		mtk_mbox_print_send(mbdev, &mbdev->pin_send_table[pin]);
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_dump_send);
++
++void mtk_mbox_dump(struct mtk_mbox_device *mbdev, unsigned int mbox)
++{
++	if (mbdev && mbox < mbdev->count)
++		mtk_mbox_print_minfo(mbdev, &mbdev->info_table[mbox]);
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_dump);
++
++int mtk_mbox_log_enable(struct mtk_mbox_device *mbdev, bool enable)
++{
++	if (!mbdev)
++		return MBOX_PLT_ERR;
++
++	mbdev->log_enable = enable;
++	return MBOX_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_log_enable);
++
++void mtk_mbox_reset_record(struct mtk_mbox_device *mbdev)
++{
++	struct mtk_mbox_pin_recv *pin_recv;
++	struct mtk_mbox_info *minfo;
++	int i;
++
++	if (!mbdev)
++		return;
++
++	for (i = 0; i < mbdev->recv_count; i++) {
++		pin_recv = &mbdev->pin_recv_table[i];
++		pin_recv->recv_record.poll_count = 0;
++		pin_recv->recv_record.recv_irq_count = 0;
++		pin_recv->recv_record.notify_count = 0;
++		pin_recv->recv_record.cb_count = 0;
++		pin_recv->recv_record.pre_timestamp = 0;
++		pin_recv->recv_record.post_timestamp = 0;
++	}
++
++	for (i = 0; i < mbdev->count; i++) {
++		minfo = &mbdev->info_table[i];
++		minfo->record.write_count = 0;
++		minfo->record.busy_count = 0;
++		minfo->record.trig_irq_count = 0;
++	}
++}
++EXPORT_SYMBOL_GPL(mtk_mbox_reset_record);
++
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("MediaTek TinySys mailbox driver");
+diff --git a/drivers/soc/mediatek/mtk-mcupm.c b/drivers/soc/mediatek/mtk-mcupm.c
+new file mode 100755
+index 000000000..330a4befc
+--- /dev/null
++++ b/drivers/soc/mediatek/mtk-mcupm.c
+@@ -0,0 +1,224 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * MediaTek MCUPM (TinySys MCU) driver.
++ *
++ * The MCUPM firmware is loaded and started by the bootloader; this driver
++ * only brings up the mailbox transport, registers the IPI channels and runs
++ * the platform "plt" init handshake.  Clients (cpufreq, FHCTL, EEMSN) then
++ * use the exported mcupm_ipidev to talk to the firmware.
++ *
++ * Ported from the vendor 4.19 driver
++ * (drivers/misc/mediatek/mcupm/v1/mcupm_driver.c).
++ */
++
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/soc/mediatek/mtk-mbox.h>
++#include <linux/soc/mediatek/mtk-mcupm.h>
++#include <linux/soc/mediatek/mtk_tinysys_ipi.h>
++
++#define MCUPM_IPI_COUNT		8
++#define MCUPM_MBOX_SLOT_SIZE	0x4
++
++/* Ack value written back by the firmware for CH_S_PLATFORM. */
++static int mcupm_plt_ackdata;
++
++/*
++ * The pin layout below is copied verbatim from the vendor
++ * mcupm_ipi_table.h (mt6853, shared by mt6877).  Every mailbox uses one
++ * 20-byte send slot and one 20-byte receive slot; the pin offsets, message
++ * sizes and pin indices are a private ABI and must not be changed.
++ */
++#define SMEM_SIZE_80B		0x14
++#define PIN_S_SIZE		SMEM_SIZE_80B
++#define PIN_R_SIZE		SMEM_SIZE_80B
++#define MBOX_TABLE_SIZE		(PIN_S_SIZE + PIN_R_SIZE)
++
++static struct mtk_mbox_info mt6877_mbox_info[MCUPM_MBOX_TOTAL] = {
++	{ .id = 0, .slot = MBOX_TABLE_SIZE, .opt = MBOX_OPT_SMEM, .enable = true },
++	{ .id = 1, .slot = MBOX_TABLE_SIZE, .opt = MBOX_OPT_SMEM, .enable = true },
++	{ .id = 2, .slot = MBOX_TABLE_SIZE, .opt = MBOX_OPT_SMEM, .enable = true },
++	{ .id = 3, .slot = MBOX_TABLE_SIZE, .opt = MBOX_OPT_SMEM, .enable = true },
++	{ .id = 4, .slot = MBOX_TABLE_SIZE, .opt = MBOX_OPT_SMEM, .enable = true },
++	{ .id = 5, .slot = MBOX_TABLE_SIZE, .opt = MBOX_OPT_SMEM, .enable = true },
++	{ .id = 6, .slot = MBOX_TABLE_SIZE, .opt = MBOX_OPT_SMEM, .enable = true },
++	{ .id = 7, .slot = MBOX_TABLE_SIZE, .opt = MBOX_OPT_SMEM, .enable = true },
++};
++
++static struct mtk_mbox_pin_send mt6877_pin_send[] = {
++	{ .mbox = 0, .offset = 0, .send_opt = 1, .lock = 0, .msg_size = 4,
++	  .pin_index = 0, .chan_id = CH_S_PLATFORM },
++	{ .mbox = 1, .offset = 0, .send_opt = 1, .lock = 0, .msg_size = 4,
++	  .pin_index = 1, .chan_id = CH_S_CPU_DVFS },
++	{ .mbox = 2, .offset = 0, .send_opt = 1, .lock = 0, .msg_size = 9,
++	  .pin_index = 2, .chan_id = CH_S_FHCTL },
++	{ .mbox = 3, .offset = 0, .send_opt = 1, .lock = 0, .msg_size = 3,
++	  .pin_index = 3, .chan_id = CH_S_MCDI },
++	{ .mbox = 4, .offset = 0, .send_opt = 1, .lock = 0, .msg_size = 3,
++	  .pin_index = 4, .chan_id = CH_S_SUSPEND },
++	{ .mbox = 5, .offset = 0, .send_opt = 0, .lock = 0, .msg_size = 1,
++	  .pin_index = 5, .chan_id = CH_IPIR_C_MET },
++	{ .mbox = 6, .offset = 0, .send_opt = 1, .lock = 0, .msg_size = 4,
++	  .pin_index = 6, .chan_id = CH_IPIS_C_MET },
++	{ .mbox = 7, .offset = 0, .send_opt = 1, .lock = 0, .msg_size = 4,
++	  .pin_index = 7, .chan_id = CH_S_EEMSN },
++};
++
++static struct mtk_mbox_pin_recv mt6877_pin_recv[] = {
++	{ .mbox = 0, .offset = PIN_S_SIZE, .recv_opt = 0, .lock = 0,
++	  .buf_full_opt = 1, .cb_ctx_opt = 0, .msg_size = 1, .pin_index = 0,
++	  .chan_id = CH_S_PLATFORM },
++	{ .mbox = 1, .offset = PIN_S_SIZE, .recv_opt = 0, .lock = 0,
++	  .buf_full_opt = 1, .cb_ctx_opt = 0, .msg_size = 4, .pin_index = 1,
++	  .chan_id = CH_S_CPU_DVFS },
++	{ .mbox = 2, .offset = PIN_S_SIZE, .recv_opt = 0, .lock = 0,
++	  .buf_full_opt = 1, .cb_ctx_opt = 0, .msg_size = 1, .pin_index = 2,
++	  .chan_id = CH_S_FHCTL },
++	{ .mbox = 3, .offset = PIN_S_SIZE, .recv_opt = 0, .lock = 0,
++	  .buf_full_opt = 1, .cb_ctx_opt = 0, .msg_size = 1, .pin_index = 3,
++	  .chan_id = CH_S_MCDI },
++	{ .mbox = 4, .offset = PIN_S_SIZE, .recv_opt = 0, .lock = 0,
++	  .buf_full_opt = 1, .cb_ctx_opt = 0, .msg_size = 1, .pin_index = 4,
++	  .chan_id = CH_S_SUSPEND },
++	{ .mbox = 5, .offset = PIN_S_SIZE, .recv_opt = 0, .lock = 0,
++	  .buf_full_opt = 1, .cb_ctx_opt = 1, .msg_size = 4, .pin_index = 5,
++	  .chan_id = CH_IPIR_C_MET },
++	{ .mbox = 6, .offset = PIN_S_SIZE, .recv_opt = 1, .lock = 0,
++	  .buf_full_opt = 1, .cb_ctx_opt = 1, .msg_size = 1, .pin_index = 6,
++	  .chan_id = CH_IPIS_C_MET },
++	{ .mbox = 7, .offset = PIN_S_SIZE, .recv_opt = 0, .lock = 0,
++	  .buf_full_opt = 1, .cb_ctx_opt = 0, .msg_size = 1, .pin_index = 7,
++	  .chan_id = CH_S_EEMSN },
++};
++
++static struct mtk_mbox_device mcupm_mboxdev = {
++	.name = "mcupm_mboxdev",
++	.pin_recv_table = mt6877_pin_recv,
++	.pin_send_table = mt6877_pin_send,
++	.info_table = mt6877_mbox_info,
++	.count = MCUPM_MBOX_TOTAL,
++	.recv_count = ARRAY_SIZE(mt6877_pin_recv),
++	.send_count = ARRAY_SIZE(mt6877_pin_send),
++};
++
++struct mtk_ipi_device mcupm_ipidev = {
++	.name = "mcupm_ipidev",
++	.id = IPI_DEV_MCUPM,
++	.mbdev = &mcupm_mboxdev,
++};
++EXPORT_SYMBOL_GPL(mcupm_ipidev);
++
++static const char * const mcupm_pin_name[MCUPM_IPI_COUNT] = {
++	"PLATFORM", "CPU_DVFS", "FHCTL", "MCDI",
++	"SUSPEND", "MET_R", "MET_S", "EEMSN",
++};
++
++static void mcupm_ipi_timeout_cb(int ipi_id)
++{
++	pr_info("Error: possible error IPI %d pin=%s\n",
++		ipi_id, mcupm_pin_name[ipi_id]);
++	ipi_monitor_dump(&mcupm_ipidev);
++	WARN_ON(1);
++}
++
++static int mcupm_device_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct mtk_mbox_info *info0 = &mt6877_mbox_info[0];
++	struct resource *res;
++	void __iomem *base;
++	char name[32];
++	int i, ret;
++
++	/* Mailbox 0 carries the shared IRQ/status registers used by all. */
++	ret = mtk_mbox_probe(pdev, &mcupm_mboxdev, 0);
++	if (ret) {
++		dev_err(dev, "mbox-0 probe failed: %d\n", ret);
++		return -EINVAL;
++	}
++
++	for (i = 1; i < MCUPM_MBOX_TOTAL; i++) {
++		snprintf(name, sizeof(name), "mbox%d_base", i);
++		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
++		base = devm_ioremap_resource(dev, res);
++		if (IS_ERR(base)) {
++			dev_err(dev, "mbox-%d base remap failed\n", i);
++			return PTR_ERR(base);
++		}
++
++		ret = mtk_smem_init(pdev, &mcupm_mboxdev, i, base,
++				    info0->set_irq_reg, info0->clr_irq_reg,
++				    info0->send_status_reg,
++				    info0->recv_status_reg);
++		if (ret) {
++			dev_err(dev, "mbox-%d smem init failed: %d\n", i, ret);
++			return -EINVAL;
++		}
++	}
++
++	ret = mtk_ipi_device_register(&mcupm_ipidev, pdev, &mcupm_mboxdev,
++				      MCUPM_IPI_COUNT);
++	if (ret) {
++		dev_err(dev, "ipi device register failed: %d\n", ret);
++		return -EINVAL;
++	}
++
++	ret = mtk_ipi_register(&mcupm_ipidev, CH_S_PLATFORM, NULL, NULL,
++			       &mcupm_plt_ackdata);
++	if (ret) {
++		dev_err(dev, "CH_S_PLATFORM register failed: %d\n", ret);
++		return -EINVAL;
++	}
++
++	mcupm_ipidev.timeout_handler = mcupm_ipi_timeout_cb;
++
++	dev_info(dev, "MCUPM is ready to service IPI\n");
++	return 0;
++}
++
++int mtk_mcupm_plt_init(struct platform_device *pdev)
++{
++	struct mtk_mcupm_plt_data data = { 0 };
++	int ret;
++
++	mcupm_plt_ackdata = 0;
++	data.cmd = MCUPM_PLT_INIT;
++
++	ret = mtk_ipi_send_compl(&mcupm_ipidev, CH_S_PLATFORM, IPI_SEND_POLLING,
++				 &data,
++				 sizeof(data) / MCUPM_MBOX_SLOT_SIZE, 2000);
++	if (ret) {
++		dev_err(&pdev->dev, "plt IPI failed: %d ack=%d\n",
++			ret, mcupm_plt_ackdata);
++		return ret;
++	}
++
++	if (!mcupm_plt_ackdata) {
++		dev_err(&pdev->dev, "plt IPI rejected, ack=%d\n",
++			mcupm_plt_ackdata);
++		return -EIO;
++	}
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mtk_mcupm_plt_init);
++
++static const struct of_device_id mcupm_of_match[] = {
++	{ .compatible = "mediatek,mcupm" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mcupm_of_match);
++
++static struct platform_driver mtk_mcupm_driver = {
++	.probe = mcupm_device_probe,
++	.driver = {
++		.name = "mcupm",
++		.of_match_table = mcupm_of_match,
++	},
++};
++module_platform_driver(mtk_mcupm_driver);
++
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("MediaTek MCUPM (TinySys MCU) driver");
+diff --git a/drivers/soc/mediatek/mtk_tinysys_ipi.c b/drivers/soc/mediatek/mtk_tinysys_ipi.c
+new file mode 100755
+index 000000000..bd6cb1524
+--- /dev/null
++++ b/drivers/soc/mediatek/mtk_tinysys_ipi.c
+@@ -0,0 +1,588 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * MediaTek TinySys IPI layer.
++ *
++ * Thin protocol layer on top of the MBOX transport.  Unlike the vendor
++ * driver, sends go straight to the mailbox (write slot + raise IRQ) instead
++ * of through the RPMsg transport, so there is no RPMsg dependency.
++ *
++ * Ported from the vendor 4.19 driver
++ * (drivers/soc/mediatek/mtk_tinysys_ipi.c).
++ */
++
++#include <linux/delay.h>
++#include <linux/errno.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/sched/clock.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/soc/mediatek/mtk-mbox.h>
++#include <linux/soc/mediatek/mtk_tinysys_ipi.h>
++
++#define IPI_POLLING_INTERVAL_US	10
++#define MS_TO_US(x)		((x) * 1000)
++
++#define ipi_echo(en, fmt, args...) \
++	({ if (en) pr_info(fmt, ##args); })
++
++static void ipi_isr_cb(struct mtk_mbox_pin_recv *pin, void *priv);
++
++/*
++ * Push a message onto the mailbox slot backing @pin and raise the peer IRQ.
++ * Replaces the vendor rpmsg_trysend() path; returns 0 on success.
++ */
++static int ipi_mbox_send(struct mtk_ipi_device *ipidev,
++			 struct mtk_mbox_pin_send *pin, void *data, int len)
++{
++	int ret;
++
++	ret = mtk_mbox_write(ipidev->mbdev, pin->mbox, pin->offset, data, len);
++	if (ret != MBOX_DONE)
++		return ret;
++
++	return mtk_mbox_trigger_irq(ipidev->mbdev, pin->mbox,
++				    BIT(pin->pin_index));
++}
++
++static void ipi_monitor(struct mtk_ipi_device *ipidev, int id, int stage)
++{
++	unsigned long flags;
++	struct mtk_ipi_chan_table *chan = &ipidev->table[id];
++
++	spin_lock_irqsave(&ipidev->lock_monitor, flags);
++	switch (stage) {
++	case SEND_MSG:
++		chan->ipi_seqno++;
++		chan->ipi_record[0].idx = 0;
++		chan->ipi_record[0].ts = cpu_clock(0);
++		chan->ipi_record[1].idx = 4;
++		chan->ipi_record[1].ts = 0;
++		chan->ipi_record[2].idx = 5;
++		chan->ipi_record[2].ts = 0;
++		ipi_echo(ipidev->mbdev->log_enable,
++			 "%s: IPI_%d send msg (#%d)\n",
++			 ipidev->name, id, chan->ipi_seqno);
++		break;
++	case ISR_RECV_MSGV:
++		chan->ipi_seqno++;
++		chan->ipi_record[0].idx = 1;
++		chan->ipi_record[0].ts = cpu_clock(0);
++		chan->ipi_record[1].idx = 2;
++		chan->ipi_record[1].ts = 0;
++		chan->ipi_record[2].idx = 3;
++		chan->ipi_record[2].ts = 0;
++		break;
++	case RECV_MSG:
++		chan->ipi_record[1].ts = cpu_clock(0);
++		ipi_echo(ipidev->mbdev->log_enable,
++			 "%s: IPI_%d recv msg (#%d)\n",
++			 ipidev->name, id, chan->ipi_seqno);
++		break;
++	case RECV_ACK:
++		chan->ipi_record[2].ts = cpu_clock(0);
++		ipi_echo(ipidev->mbdev->log_enable,
++			 "%s: IPI_%d recv ack (#%d)\n",
++			 ipidev->name, id, chan->ipi_seqno);
++		break;
++	case ISR_RECV_ACK:
++		chan->ipi_record[1].ts = cpu_clock(0);
++		break;
++	case SEND_ACK:
++		chan->ipi_record[2].ts = cpu_clock(0);
++		ipi_echo(ipidev->mbdev->log_enable,
++			 "%s: IPI_%d send ack (#%d)\n",
++			 ipidev->name, id, chan->ipi_seqno);
++		break;
++	default:
++		break;
++	}
++
++	chan->ipi_stage = stage;
++	spin_unlock_irqrestore(&ipidev->lock_monitor, flags);
++}
++
++static void ipi_timeout_dump(struct mtk_ipi_device *ipidev, int ipi_id)
++{
++	unsigned long flags;
++	struct mtk_ipi_chan_table *chan = &ipidev->table[ipi_id];
++
++	spin_lock_irqsave(&ipidev->lock_monitor, flags);
++	pr_err("Error: %s IPI %d timeout at %lld (last done is IPI %d)\n",
++	       ipidev->name, ipi_id, cpu_clock(0), ipidev->ipi_last_done);
++	pr_err("IPI %d: seqno=%d, state=%d, t%d=%lld, t%d=%lld, t%d=%lld (trysend %d, polling %d)\n",
++	       ipi_id, chan->ipi_seqno, chan->ipi_stage,
++	       chan->ipi_record[0].idx, chan->ipi_record[0].ts,
++	       chan->ipi_record[1].idx, chan->ipi_record[1].ts,
++	       chan->ipi_record[2].idx, chan->ipi_record[2].ts,
++	       chan->trysend_count, chan->polling_count);
++	spin_unlock_irqrestore(&ipidev->lock_monitor, flags);
++}
++
++void ipi_monitor_dump(struct mtk_ipi_device *ipidev)
++{
++	struct mtk_ipi_chan_table *chan;
++	unsigned long flags;
++	int i;
++
++	pr_info("%s dump IPIMonitor:\n", ipidev->name);
++
++	spin_lock_irqsave(&ipidev->lock_monitor, flags);
++	for (i = 0; i < ipidev->ipi_chan_count; i++) {
++		chan = &ipidev->table[i];
++		if (chan->ipi_stage == UNUSED)
++			continue;
++		pr_info("IPI %d: seqno=%d, state=%d, t%d=%lld, t%d=%lld, t%d=%lld\n",
++			i, chan->ipi_seqno, chan->ipi_stage,
++			chan->ipi_record[0].idx, chan->ipi_record[0].ts,
++			chan->ipi_record[1].idx, chan->ipi_record[1].ts,
++			chan->ipi_record[2].idx, chan->ipi_record[2].ts);
++	}
++	spin_unlock_irqrestore(&ipidev->lock_monitor, flags);
++}
++EXPORT_SYMBOL_GPL(ipi_monitor_dump);
++
++int mtk_ipi_device_register(struct mtk_ipi_device *ipidev,
++			    struct platform_device *pdev,
++			    struct mtk_mbox_device *mbox,
++			    unsigned int ipi_chan_count)
++{
++	struct mtk_ipi_chan_table *table;
++	int index;
++
++	if (!mbox || !ipi_chan_count)
++		return -EINVAL;
++
++	if (!ipidev->name)
++		return -ENXIO;
++
++	table = kcalloc(ipi_chan_count, sizeof(*table), GFP_KERNEL);
++	if (!table)
++		return -ENOMEM;
++
++	for (index = 0; index < ipi_chan_count; index++) {
++		table[index].ipi_stage = UNUSED;
++		table[index].ipi_seqno = 0;
++		atomic_set(&table[index].holder, 0);
++	}
++
++	mutex_init(&ipidev->mutex_ipi_reg);
++	spin_lock_init(&ipidev->lock_monitor);
++	ipidev->ipi_last_done = -1;
++
++	for (index = 0; index < mbox->send_count; index++) {
++		mutex_init(&mbox->pin_send_table[index].mutex_send);
++		init_completion(&mbox->pin_send_table[index].comp_ack);
++		spin_lock_init(&mbox->pin_send_table[index].pin_lock);
++		table[mbox->pin_send_table[index].chan_id].pin_send =
++			&mbox->pin_send_table[index];
++	}
++
++	for (index = 0; index < mbox->recv_count; index++) {
++		init_completion(&mbox->pin_recv_table[index].notify);
++		spin_lock_init(&mbox->pin_recv_table[index].pin_lock);
++		table[mbox->pin_recv_table[index].chan_id].pin_recv =
++			&mbox->pin_recv_table[index];
++	}
++
++	mbox->ipi_cb = ipi_isr_cb;
++	mbox->ipi_priv = ipidev;
++	ipidev->table = table;
++	ipidev->mbdev = mbox;
++	ipidev->ipi_chan_count = ipi_chan_count;
++	ipidev->ipi_inited = 1;
++
++	pr_info("%s (with %d IPI) has registered.\n",
++		ipidev->name, ipi_chan_count);
++
++	return IPI_ACTION_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_ipi_device_register);
++
++int mtk_ipi_device_reset(struct mtk_ipi_device *ipidev)
++{
++	struct mtk_ipi_chan_table *table;
++	unsigned long flags;
++	int index;
++
++	if (!ipidev->table)
++		return -ENXIO;
++
++	ipidev->ipi_inited = 0;
++	table = ipidev->table;
++
++	spin_lock_irqsave(&ipidev->lock_monitor, flags);
++	for (index = 0; index < ipidev->ipi_chan_count; index++) {
++		table[index].ipi_stage = UNUSED;
++		table[index].ipi_seqno = 0;
++	}
++	ipidev->ipi_last_done = -1;
++	spin_unlock_irqrestore(&ipidev->lock_monitor, flags);
++
++	mtk_mbox_reset_record(ipidev->mbdev);
++
++	ipidev->ipi_inited = 1;
++	pr_info("%s (with %d IPI) has reset.\n", ipidev->name,
++		ipidev->ipi_chan_count);
++
++	return IPI_ACTION_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_ipi_device_reset);
++
++int mtk_ipi_register(struct mtk_ipi_device *ipidev, int ipi_id,
++		     mbox_pin_cb_t cb, void *prdata, void *msg)
++{
++	struct mtk_mbox_pin_recv *pin_recv;
++
++	if (!ipidev->ipi_inited)
++		return IPI_DEV_ILLEGAL;
++
++	if (!msg)
++		return IPI_NO_MSGBUF;
++
++	pin_recv = ipidev->table[ipi_id].pin_recv;
++	if (!pin_recv)
++		return IPI_UNAVAILABLE;
++
++	mutex_lock(&ipidev->mutex_ipi_reg);
++	if (pin_recv->pin_buf) {
++		mutex_unlock(&ipidev->mutex_ipi_reg);
++		return IPI_DUPLEX;
++	}
++	pin_recv->mbox_pin_cb = cb;
++	pin_recv->pin_buf = msg;
++	pin_recv->prdata = prdata;
++	mutex_unlock(&ipidev->mutex_ipi_reg);
++
++	return IPI_ACTION_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_ipi_register);
++
++int mtk_ipi_unregister(struct mtk_ipi_device *ipidev, int ipi_id)
++{
++	struct mtk_mbox_pin_recv *pin_recv;
++
++	if (!ipidev->ipi_inited)
++		return IPI_DEV_ILLEGAL;
++
++	pin_recv = ipidev->table[ipi_id].pin_recv;
++	if (!pin_recv)
++		return IPI_UNAVAILABLE;
++
++	mutex_lock(&ipidev->mutex_ipi_reg);
++	pin_recv->mbox_pin_cb = NULL;
++	pin_recv->pin_buf = NULL;
++	pin_recv->prdata = NULL;
++	mutex_unlock(&ipidev->mutex_ipi_reg);
++
++	return IPI_ACTION_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_ipi_unregister);
++
++int mtk_ipi_send(struct mtk_ipi_device *ipidev, int ipi_id, int opt,
++		 void *data, int len, int retry_timeout)
++{
++	struct mtk_mbox_pin_send *pin;
++	unsigned long flags;
++	int wait_us, ret = 1;
++
++	if (!ipidev->ipi_inited)
++		return IPI_DEV_ILLEGAL;
++
++	pin = ipidev->table[ipi_id].pin_send;
++	if (!pin)
++		return IPI_UNAVAILABLE;
++
++	if (len > pin->msg_size)
++		return IPI_NO_MEMORY;
++	else if (!len)
++		len = pin->msg_size;
++
++	wait_us = MS_TO_US(retry_timeout);
++
++	if (ipidev->pre_cb && ipidev->pre_cb(ipidev->prdata)) {
++		pr_notice("Error: IPI [%s] pre_cb fail\n", ipidev->name);
++		return IPI_PRE_CB_FAIL;
++	}
++
++	if (opt == IPI_SEND_POLLING) {
++		if (mutex_is_locked(&pin->mutex_send)) {
++			pr_err("Error: IPI '%s' used in WAIT mode\n",
++			       ipidev->name);
++			BUG_ON(1);
++		}
++		spin_lock_irqsave(&pin->pin_lock, flags);
++	} else {
++		if (preempt_count() || in_interrupt() || irqs_disabled()) {
++			pr_err("IPI Panic: %s pin# %d atomic=%d interrupt=%ld irq_disabled=%d\n",
++			       ipidev->name, ipi_id, preempt_count(),
++			       in_interrupt(), irqs_disabled());
++			BUG_ON(1);
++		}
++		mutex_lock(&pin->mutex_send);
++	}
++
++	ret = ipi_mbox_send(ipidev, pin, data, len);
++	ipidev->table[ipi_id].trysend_count = 1;
++
++	while (ret && wait_us > 0) {
++		udelay(IPI_POLLING_INTERVAL_US);
++		wait_us -= IPI_POLLING_INTERVAL_US;
++		ret = ipi_mbox_send(ipidev, pin, data, len);
++		ipidev->table[ipi_id].trysend_count++;
++	}
++
++	if (opt == IPI_SEND_POLLING)
++		spin_unlock_irqrestore(&pin->pin_lock, flags);
++	else
++		mutex_unlock(&pin->mutex_send);
++
++	if (ret) {
++		if (ipidev->post_cb && ipidev->post_cb(ipidev->prdata)) {
++			pr_notice("Error: IPI [%s] post_cb fail\n", ipidev->name);
++			return IPI_POST_CB_FAIL;
++		}
++		pr_warn("%s IPI %d send fail (%d)\n", ipidev->name, ipi_id, ret);
++		return (ret == MBOX_PIN_BUSY) ? IPI_PIN_BUSY : IPI_ERR;
++	}
++
++	ipi_monitor(ipidev, ipi_id, SEND_MSG);
++
++	if (ipidev->post_cb && ipidev->post_cb(ipidev->prdata)) {
++		pr_notice("Error: IPI [%s] post_cb fail\n", ipidev->name);
++		return IPI_POST_CB_FAIL;
++	}
++
++	return IPI_ACTION_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_ipi_send);
++
++int mtk_ipi_send_compl(struct mtk_ipi_device *ipidev, int ipi_id, int opt,
++		       void *data, int len, unsigned long timeout)
++{
++	struct mtk_mbox_pin_send *pin_s;
++	struct mtk_mbox_pin_recv *pin_r;
++	unsigned long flags;
++	int wait, ret;
++
++	if (!ipidev->ipi_inited)
++		return IPI_DEV_ILLEGAL;
++
++	pin_s = ipidev->table[ipi_id].pin_send;
++	pin_r = ipidev->table[ipi_id].pin_recv;
++	if (!pin_s || !pin_r)
++		return IPI_UNAVAILABLE;
++
++	if (len > pin_s->msg_size)
++		return IPI_NO_MEMORY;
++	else if (!len)
++		len = pin_s->msg_size;
++
++	wait = MS_TO_US(timeout);
++
++	if (ipidev->pre_cb && ipidev->pre_cb(ipidev->prdata)) {
++		pr_notice("Error: IPI [%s] pre_cb fail\n", ipidev->name);
++		return IPI_PRE_CB_FAIL;
++	}
++
++	if (opt == IPI_SEND_POLLING) {
++		if (mutex_is_locked(&pin_s->mutex_send)) {
++			pr_err("Error: IPI '%s' used in WAIT mode\n",
++			       ipidev->name);
++			BUG_ON(1);
++		}
++		spin_lock_irqsave(&pin_s->pin_lock, flags);
++	} else {
++		if (preempt_count() || in_interrupt() || irqs_disabled()) {
++			pr_err("IPI Panic: %s pin# %d atomic=%d interrupt=%ld irq_disabled=%d\n",
++			       ipidev->name, ipi_id, preempt_count(),
++			       in_interrupt(), irqs_disabled());
++			BUG_ON(1);
++		}
++		mutex_lock(&pin_s->mutex_send);
++	}
++
++	atomic_inc(&ipidev->table[ipi_id].holder);
++
++	ret = ipi_mbox_send(ipidev, pin_s, data, len);
++	ipidev->table[ipi_id].trysend_count = 1;
++	ipidev->table[ipi_id].polling_count = 0;
++
++	while (ret && wait > 0) {
++		udelay(IPI_POLLING_INTERVAL_US);
++		wait -= IPI_POLLING_INTERVAL_US;
++		ret = ipi_mbox_send(ipidev, pin_s, data, len);
++		ipidev->table[ipi_id].trysend_count++;
++	}
++
++	if (ret) {
++		if (opt == IPI_SEND_POLLING)
++			spin_unlock_irqrestore(&pin_s->pin_lock, flags);
++		else
++			mutex_unlock(&pin_s->mutex_send);
++
++		atomic_set(&ipidev->table[ipi_id].holder, 0);
++
++		if (ipidev->post_cb && ipidev->post_cb(ipidev->prdata)) {
++			pr_notice("Error: IPI [%s] post_cb fail\n", ipidev->name);
++			return IPI_POST_CB_FAIL;
++		}
++		pr_warn("%s IPI %d send fail (%d)\n", ipidev->name, ipi_id, ret);
++		return (ret == MBOX_PIN_BUSY) ? IPI_PIN_BUSY : IPI_ERR;
++	}
++
++	ipi_monitor(ipidev, ipi_id, SEND_MSG);
++
++	/* Run receive at least once. */
++	wait = (wait < 1) ? IPI_POLLING_INTERVAL_US : wait;
++
++	if (opt == IPI_SEND_POLLING) {
++		while (wait > 0) {
++			ipidev->table[ipi_id].polling_count++;
++			if (mtk_mbox_polling(ipidev->mbdev, pin_r->mbox,
++					     pin_r->pin_buf, pin_r) == MBOX_DONE)
++				break;
++			if (try_wait_for_completion(&pin_r->notify))
++				break;
++			udelay(IPI_POLLING_INTERVAL_US);
++			wait -= IPI_POLLING_INTERVAL_US;
++		}
++	} else {
++		wait = wait_for_completion_timeout(&pin_r->notify,
++						   usecs_to_jiffies(wait));
++	}
++
++	atomic_set(&ipidev->table[ipi_id].holder, 0);
++
++	if (wait > 0) {
++		ipi_monitor(ipidev, ipi_id, RECV_ACK);
++		ipidev->ipi_last_done = ipi_id;
++		ret = IPI_ACTION_DONE;
++	} else {
++		mtk_mbox_dump_recv_pin(ipidev->mbdev, pin_r);
++		ipi_timeout_dump(ipidev, ipi_id);
++		if (ipidev->timeout_handler)
++			ipidev->timeout_handler(ipi_id);
++		ret = IPI_COMPL_TIMEOUT;
++	}
++
++	if (opt == IPI_SEND_POLLING)
++		spin_unlock_irqrestore(&pin_s->pin_lock, flags);
++	else
++		mutex_unlock(&pin_s->mutex_send);
++
++	if (ipidev->post_cb && ipidev->post_cb(ipidev->prdata)) {
++		pr_notice("Error: IPI [%s] post_cb fail\n", ipidev->name);
++		return IPI_POST_CB_FAIL;
++	}
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(mtk_ipi_send_compl);
++
++int mtk_ipi_recv(struct mtk_ipi_device *ipidev, int ipi_id)
++{
++	struct mtk_mbox_pin_recv *pin;
++
++	if (!ipidev->ipi_inited)
++		return IPI_DEV_ILLEGAL;
++
++	pin = ipidev->table[ipi_id].pin_recv;
++	if (!pin)
++		return IPI_UNAVAILABLE;
++
++	wait_for_completion_interruptible(&pin->notify);
++
++	ipi_monitor(ipidev, ipi_id, RECV_MSG);
++	ipidev->ipi_last_done = ipi_id;
++
++	if (pin->mbox_pin_cb && pin->cb_ctx_opt == MBOX_CB_IN_PROCESS)
++		pin->mbox_pin_cb(ipi_id, pin->prdata, pin->pin_buf,
++				 pin->msg_size);
++
++	return IPI_ACTION_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_ipi_recv);
++
++int mtk_ipi_recv_reply(struct mtk_ipi_device *ipidev, int ipi_id,
++		       void *reply_data, int len)
++{
++	struct mtk_mbox_pin_send *pin_s;
++	struct mtk_mbox_pin_recv *pin_r;
++	unsigned long flags;
++	int ret;
++
++	if (!ipidev->ipi_inited)
++		return IPI_DEV_ILLEGAL;
++
++	pin_r = ipidev->table[ipi_id].pin_recv;
++	pin_s = ipidev->table[ipi_id].pin_send;
++	if (!pin_r || !pin_s)
++		return IPI_UNAVAILABLE;
++
++	if (len > pin_s->msg_size)
++		return IPI_NO_MEMORY;
++	else if (len == 0)
++		len = pin_s->msg_size;
++
++	wait_for_completion_interruptible(&pin_r->notify);
++	ipi_monitor(ipidev, ipi_id, RECV_MSG);
++
++	if (pin_r->mbox_pin_cb && pin_r->cb_ctx_opt == MBOX_CB_IN_PROCESS)
++		pin_r->mbox_pin_cb(ipi_id, pin_r->prdata, pin_r->pin_buf,
++				   pin_r->msg_size);
++
++	if (ipidev->pre_cb && ipidev->pre_cb(ipidev->prdata)) {
++		pr_notice("Error: IPI [%s] pre_cb fail\n", ipidev->name);
++		return IPI_PRE_CB_FAIL;
++	}
++
++	spin_lock_irqsave(&pin_s->pin_lock, flags);
++	ret = ipi_mbox_send(ipidev, pin_s, reply_data, len);
++	if (!ret) {
++		ipi_monitor(ipidev, ipi_id, SEND_ACK);
++		ipidev->ipi_last_done = ipi_id;
++	}
++	spin_unlock_irqrestore(&pin_s->pin_lock, flags);
++
++	if (ipidev->post_cb && ipidev->post_cb(ipidev->prdata)) {
++		pr_notice("Error: IPI [%s] post_cb fail\n", ipidev->name);
++		return IPI_POST_CB_FAIL;
++	}
++
++	if (ret == MBOX_PIN_BUSY)
++		return IPI_PIN_BUSY;
++	if (ret) {
++		pr_warn("%s IPI %d reply fail (%d)\n", ipidev->name, ipi_id,
++			ret);
++		return IPI_ERR;
++	}
++
++	return IPI_ACTION_DONE;
++}
++EXPORT_SYMBOL_GPL(mtk_ipi_recv_reply);
++
++void mtk_ipi_tracking(struct mtk_ipi_device *ipidev, bool en)
++{
++	ipidev->mbdev->log_enable = en;
++	pr_info("%s IPI tracking %s\n", ipidev->name, en ? "on" : "off");
++}
++EXPORT_SYMBOL_GPL(mtk_ipi_tracking);
++
++static void ipi_isr_cb(struct mtk_mbox_pin_recv *pin, void *priv)
++{
++	struct mtk_ipi_device *ipidev = priv;
++	int ipi_id = pin->chan_id;
++
++	if (pin->recv_opt == MBOX_RECV_MESSAGE) {
++		ipi_monitor(ipidev, ipi_id, ISR_RECV_MSGV);
++		complete(&pin->notify);
++	} else if (atomic_read(&ipidev->table[ipi_id].holder)) {
++		ipi_monitor(ipidev, ipi_id, ISR_RECV_ACK);
++		complete(&pin->notify);
++	}
++}
++
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("MediaTek TinySys IPI driver");
+diff --git a/include/linux/soc/mediatek/mtk-mbox.h b/include/linux/soc/mediatek/mtk-mbox.h
+new file mode 100755
+index 000000000..115f9761e
+--- /dev/null
++++ b/include/linux/soc/mediatek/mtk-mbox.h
+@@ -0,0 +1,293 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * MediaTek TinySys mailbox (MBOX) framework.
++ *
++ * MBOX is the shared-memory + IRQ transport used by MediaTek tinysys
++ * co-processors (SCP, SSPM, MCUPM, ADSP, ...).  Each "pin" is an endpoint
++ * backed by a slot in a co-processor-private SRAM window; sending a message
++ * writes the payload to that slot and raises the peer IRQ, receiving is the
++ * mirror image triggered by the peer IRQ.
++ *
++ * Ported from the vendor 4.19 driver (drivers/soc/mediatek/mtk-mbox.c).
++ */
++
++#ifndef __MTK_MBOX_H__
++#define __MTK_MBOX_H__
++
++#include <linux/completion.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/spinlock.h>
++
++/* One mailbox slot is 4 bytes wide. */
++#define MBOX_SLOT_SIZE			4
++
++struct mtk_mbox_pin_send;
++struct mtk_mbox_pin_recv;
++
++typedef int (*mbox_rx_cb_t)(void *);
++typedef int (*mbox_pin_cb_t)(unsigned int ipi_id, void *prdata, void *data,
++			     unsigned int len);
++typedef void (*mbox_ipi_cb_t)(struct mtk_mbox_pin_recv *pin_recv, void *priv);
++
++/**
++ * struct mtk_mbox_recv_record - receive-side counters for debugfs/dumps
++ */
++struct mtk_mbox_recv_record {
++	u32 poll_count;
++	u32 recv_irq_count;
++	u32 notify_count;
++	u32 cb_count;
++	u64 pre_timestamp;
++	u64 post_timestamp;
++};
++
++struct mtk_mbox_send_record {
++};
++
++/**
++ * struct mtk_mbox_record - per-mailbox transfer counters
++ */
++struct mtk_mbox_record {
++	u32 write_count;
++	u32 busy_count;
++	u32 trig_irq_count;
++};
++
++/**
++ * struct mtk_mbox_pin_send - send endpoint descriptor
++ * @mbox: mailbox number the pin belongs to
++ * @offset: slot offset inside the mailbox SRAM window
++ * @send_opt: 0 = plain send, 1 = send expecting a response
++ * @lock: polling lock flag (0 unused, 1 used)
++ * @msg_size: message size in words (4-byte aligned)
++ * @pin_index: bit offset of the pin inside the mailbox IRQ register
++ * @chan_id: IPC channel id this pin serves
++ * @mutex_send: serialises WAIT-mode senders
++ * @comp_ack: completion used to wait for the peer ack
++ * @pin_lock: protects POLLING-mode senders
++ * @send_record: send statistics
++ */
++struct mtk_mbox_pin_send {
++	unsigned int mbox	: 4,
++		     offset	: 20,
++		     send_opt	: 2,
++		     lock	: 2;
++	unsigned int msg_size;
++	unsigned int pin_index;
++	unsigned int chan_id;
++	struct mutex mutex_send;
++	struct completion comp_ack;
++	spinlock_t pin_lock;
++	struct mtk_mbox_send_record send_record;
++};
++
++/**
++ * struct mtk_mbox_pin_recv - receive endpoint descriptor
++ * @mbox: mailbox number the pin belongs to
++ * @offset: slot offset inside the mailbox SRAM window
++ * @recv_opt: 0 = receive a message, 1 = receive an ack
++ * @lock: polling lock flag
++ * @buf_full_opt: buffer-full policy (drop/assert/overwrite)
++ * @cb_ctx_opt: callback context (ISR or process)
++ * @msg_size: message size in words
++ * @pin_index: bit offset of the pin inside the mailbox IRQ register
++ * @chan_id: IPC channel id this pin serves
++ * @notify: completion signalled from the ISR to a waiting task
++ * @mbox_pin_cb: optional per-pin callback
++ * @pin_buf: receive staging buffer
++ * @prdata: private data passed to @mbox_pin_cb
++ * @pin_lock: protects the pin against concurrent receivers
++ * @recv_record: receive statistics
++ */
++struct mtk_mbox_pin_recv {
++	unsigned int mbox	: 4,
++		     offset	: 20,
++		     recv_opt	: 2,
++		     lock	: 2,
++		     buf_full_opt : 2,
++		     cb_ctx_opt	  : 2;
++	unsigned int msg_size;
++	unsigned int pin_index;
++	unsigned int chan_id;
++	struct completion notify;
++	mbox_pin_cb_t mbox_pin_cb;
++	void *pin_buf;
++	void *prdata;
++	spinlock_t pin_lock;
++	struct mtk_mbox_recv_record recv_record;
++};
++
++/**
++ * struct mtk_mbox_info - runtime state of a single mailbox
++ * @mbdev: back-pointer to the owning mbox device
++ * @irq_num: Linux IRQ number of the mailbox
++ * @id: mailbox index
++ * @slot: number of 4-byte slots in the mailbox
++ * @opt: transfer mode (direct / shared memory / queued)
++ * @enable: mailbox enabled flag
++ * @is64d: 64-bit data flag
++ * @base: SRAM window base
++ * @set_irq_reg: peer IRQ set register
++ * @clr_irq_reg: peer IRQ clear register
++ * @init_base_reg: SRAM base initialisation register
++ * @send_status_reg: send-busy status register (optional)
++ * @recv_status_reg: receive-pending status register (optional)
++ * @mbox_lock: protects the mailbox registers
++ * @record: transfer counters
++ */
++struct mtk_mbox_info {
++	struct mtk_mbox_device *mbdev;
++	int irq_num;
++	unsigned int id;
++	unsigned int slot;
++	unsigned int opt;
++	bool enable;
++	bool is64d;
++	void __iomem *base;
++	void __iomem *set_irq_reg;
++	void __iomem *clr_irq_reg;
++	void __iomem *init_base_reg;
++	void __iomem *send_status_reg;
++	void __iomem *recv_status_reg;
++	spinlock_t mbox_lock;
++	struct mtk_mbox_record record;
++};
++
++/* MBOX return values. */
++enum {
++	MBOX_POST_CB_ERR	= -8,
++	MBOX_PRE_CB_ERR		= -7,
++	MBOX_READ_SZ_ERR	= -6,
++	MBOX_WRITE_SZ_ERR	= -5,
++	MBOX_PARA_ERR		= -4,
++	MBOX_CONFIG_ERR		= -3,
++	MBOX_IRQ_ERR		= -2,
++	MBOX_PLT_ERR		= -1,
++	MBOX_DONE		= 0,
++	MBOX_PIN_BUSY		= 1,
++};
++
++/* Transfer mode of a mailbox. */
++enum {
++	MBOX_OPT_DIRECT		= 0,
++	MBOX_OPT_SMEM		= 1,
++	MBOX_OPT_QUEUE_DIR	= 2,
++	MBOX_OPT_QUEUE_SMEM	= 3,
++};
++
++/**
++ * struct mtk_mbox_device - a tinysys mailbox controller instance
++ * @name: device name
++ * @id: device id
++ * @pin_recv_table: receive endpoint table
++ * @pin_send_table: send endpoint table
++ * @info_table: per-mailbox runtime state
++ * @count: number of mailboxes
++ * @recv_count: number of receive pins
++ * @send_count: number of send pins
++ * @memcpy_to_tiny: optional accelerated copy into tinysys SRAM
++ * @memcpy_from_tiny: optional accelerated copy out of tinysys SRAM
++ * @ipi_cb: callback run from the ISR for every notified pin
++ * @ipi_priv: private data for @ipi_cb
++ * @pre_cb: optional callback run before the ISR processes pins
++ * @post_cb: optional callback run after the ISR processed pins
++ * @prdata: private data for @pre_cb/@post_cb
++ * @log_enable: verbose logging flag
++ */
++struct mtk_mbox_device {
++	const char *name;
++	unsigned int id;
++	struct mtk_mbox_pin_recv *pin_recv_table;
++	struct mtk_mbox_pin_send *pin_send_table;
++	struct mtk_mbox_info *info_table;
++	unsigned int count;
++	unsigned int recv_count;
++	unsigned int send_count;
++	void (*memcpy_to_tiny)(void __iomem *dest, const void *src, int size);
++	void (*memcpy_from_tiny)(void *dest, const void __iomem *src, int size);
++	mbox_ipi_cb_t ipi_cb;
++	void *ipi_priv;
++	mbox_rx_cb_t pre_cb;
++	mbox_rx_cb_t post_cb;
++	void *prdata;
++	bool log_enable;
++};
++
++/* Callback execution context. */
++enum MBOX_PIN_CTX {
++	MBOX_CB_IN_ISR		= 0,
++	MBOX_CB_IN_PROCESS	= 1,
++};
++
++/* Buffer-full policy. */
++enum MBOX_BUF_OPT {
++	MBOX_BUF_FULL_DROP	= 0,
++	MBOX_BUF_FULL_ASSERT	= 1,
++	MBOX_BUF_FULL_OVERWRITE	= 2,
++	MBOX_BUF_COPY_DONE	= 3,
++	MBOX_BUF_FULL_RET	= 4,
++};
++
++/* Receive mode. */
++enum MBOX_RECV_OPT {
++	MBOX_RECV_MESSAGE	= 0,
++	MBOX_RECV_ACK		= 1,
++};
++
++/**
++ * struct mtk_ipi_msg_hd - message header used by the queued transport
++ */
++struct mtk_ipi_msg_hd {
++	u32 id;
++	u32 len;
++	u32 options;
++	u32 reserved;
++};
++
++struct mtk_ipi_msg {
++	struct mtk_ipi_msg_hd ipihd;
++	void *data;
++};
++
++void mtk_memcpy_to_tinysys(void __iomem *dest, const void *src, int size);
++void mtk_memcpy_from_tinysys(void *dest, const void __iomem *src, int size);
++
++int mtk_mbox_write_hd(struct mtk_mbox_device *mbdev, unsigned int mbox,
++		      unsigned int slot, void *msg);
++int mtk_mbox_read_hd(struct mtk_mbox_device *mbdev, unsigned int mbox,
++		     unsigned int slot, void *dest);
++int mtk_mbox_write(struct mtk_mbox_device *mbdev, unsigned int mbox,
++		   unsigned int slot, void *data, unsigned int len);
++int mtk_mbox_read(struct mtk_mbox_device *mbdev, unsigned int mbox,
++		  unsigned int slot, void *data, unsigned int len);
++int mtk_mbox_clr_irq(struct mtk_mbox_device *mbdev, unsigned int mbox,
++		     unsigned int irq);
++int mtk_mbox_trigger_irq(struct mtk_mbox_device *mbdev, unsigned int mbox,
++			 unsigned int irq);
++unsigned int mtk_mbox_read_recv_irq(struct mtk_mbox_device *mbdev,
++				    unsigned int mbox);
++int mtk_mbox_set_base_addr(struct mtk_mbox_device *mbdev, unsigned int mbox,
++			   unsigned int addr);
++unsigned int mtk_mbox_check_send_irq(struct mtk_mbox_device *mbdev,
++				     unsigned int mbox, unsigned int pin_index);
++int mtk_mbox_probe(struct platform_device *pdev, struct mtk_mbox_device *mbdev,
++		   unsigned int mbox);
++int mtk_mbox_cb_register(struct mtk_mbox_device *mbdev, unsigned int pin_offset,
++			 mbox_pin_cb_t mbox_pin_cb, void *prdata);
++int mtk_mbox_polling(struct mtk_mbox_device *mbdev, unsigned int mbox,
++		     void *data, struct mtk_mbox_pin_recv *pin_recv);
++int mtk_smem_init(struct platform_device *pdev, struct mtk_mbox_device *mbdev,
++		  unsigned int mbox, void __iomem *base,
++		  void __iomem *set_irq_reg, void __iomem *clr_irq_reg,
++		  void __iomem *send_status_reg, void __iomem *recv_status_reg);
++void mtk_mbox_dump_all(struct mtk_mbox_device *mbdev);
++void mtk_mbox_dump_recv(struct mtk_mbox_device *mbdev, unsigned int pin);
++void mtk_mbox_dump_recv_pin(struct mtk_mbox_device *mbdev,
++			    struct mtk_mbox_pin_recv *pin_recv);
++void mtk_mbox_dump_send(struct mtk_mbox_device *mbdev, unsigned int pin);
++void mtk_mbox_dump(struct mtk_mbox_device *mbdev, unsigned int mbox);
++int mtk_mbox_log_enable(struct mtk_mbox_device *mbdev, bool enable);
++void mtk_mbox_reset_record(struct mtk_mbox_device *mbdev);
++
++#endif /* __MTK_MBOX_H__ */
+diff --git a/include/linux/soc/mediatek/mtk-mcupm.h b/include/linux/soc/mediatek/mtk-mcupm.h
+new file mode 100755
+index 000000000..004c3ae09
+--- /dev/null
++++ b/include/linux/soc/mediatek/mtk-mcupm.h
+@@ -0,0 +1,77 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * MediaTek MCUPM (TinySys MCU) driver.
++ *
++ * MCUPM is the co-processor that owns CPU DVFS, MCDI and the deep-suspend
++ * sequencing on MT6877-class SoCs.  Its firmware is loaded and started by
++ * the bootloader (LK) before Linux boots; this driver only brings up the
++ * mailbox transport, registers the IPI channels and runs the platform
++ * "plt" init handshake so clients (cpufreq, FHCTL, EEMSN) can talk to it.
++ *
++ * The mailbox pin layout below is a private ABI shared with the firmware and
++ * must match the vendor mcupm_ipi_table.h byte for byte.
++ *
++ * Ported from the vendor 4.19 driver
++ * (drivers/misc/mediatek/mcupm/v1/mcupm_driver.c).
++ */
++
++#ifndef __MTK_MCUPM_H__
++#define __MTK_MCUPM_H__
++
++#include <linux/soc/mediatek/mtk-mbox.h>
++#include <linux/soc/mediatek/mtk_tinysys_ipi.h>
++
++/* IPI channel ids used by the firmware. */
++#define CH_S_PLATFORM		0
++#define CH_S_CPU_DVFS		1
++#define CH_S_FHCTL		2
++#define CH_S_MCDI		3
++#define CH_S_SUSPEND		4
++#define CH_IPIR_C_MET		5
++#define CH_IPIS_C_MET		6
++#define CH_S_EEMSN		7
++
++#define MCUPM_MBOX_TOTAL	8
++
++/* Platform-service IPI commands. */
++#define MCUPM_PLT_INIT		0x504C5401
++#define MCUPM_PLT_LOG_ENABLE	0x504C5402
++#define MCUPM_POWER_DOWN	0x4D50444E
++
++/**
++ * struct mtk_mcupm_plt_data - platform-service IPI payload
++ * @cmd: MCUPM_PLT_* command
++ * @phys: reserved DRAM physical base (plt/log buffer)
++ * @size: reserved DRAM size
++ */
++struct mtk_mcupm_plt_data {
++	u32 cmd;
++	union {
++		struct {
++			u32 phys;
++			u32 size;
++		} ctrl;
++	} u;
++};
++
++/**
++ * struct mtk_mcupm_pdata - per-SoC mailbox pin layout
++ * @mbox_info: mailbox runtime table (MCUPM_MBOX_TOTAL entries)
++ * @pin_send: send pin table
++ * @send_count: number of send pins
++ * @pin_recv: receive pin table
++ * @recv_count: number of receive pins
++ */
++struct mtk_mcupm_pdata {
++	struct mtk_mbox_info *mbox_info;
++	struct mtk_mbox_pin_send *pin_send;
++	unsigned int send_count;
++	struct mtk_mbox_pin_recv *pin_recv;
++	unsigned int recv_count;
++};
++
++extern struct mtk_ipi_device mcupm_ipidev;
++
++int mtk_mcupm_plt_init(struct platform_device *pdev);
++
++#endif /* __MTK_MCUPM_H__ */
+diff --git a/include/linux/soc/mediatek/mtk_tinysys_ipi.h b/include/linux/soc/mediatek/mtk_tinysys_ipi.h
+new file mode 100755
+index 000000000..015bc225d
+--- /dev/null
++++ b/include/linux/soc/mediatek/mtk_tinysys_ipi.h
+@@ -0,0 +1,147 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * MediaTek TinySys IPI layer.
++ *
++ * Thin protocol layer on top of the MBOX transport that turns a mailbox pin
++ * pair (one send pin + one receive pin per channel) into a synchronous or
++ * asynchronous IPC endpoint.  Unlike the vendor driver this variant talks to
++ * the mailbox directly instead of going through the RPMsg transport, so it
++ * carries no RPMsg dependency.
++ *
++ * Ported from the vendor 4.19 driver
++ * (drivers/soc/mediatek/mtk_tinysys_ipi.c).
++ */
++
++#ifndef __MTK_TINYSYS_IPI_H__
++#define __MTK_TINYSYS_IPI_H__
++
++#include <linux/platform_device.h>
++#include <linux/soc/mediatek/mtk-mbox.h>
++
++/* Send mode for mtk_ipi_send()/mtk_ipi_send_compl(). */
++#define IPI_SEND_WAIT		0
++#define IPI_SEND_POLLING	1
++
++/* TinySys co-processor ids. */
++enum mtk_ipi_dev {
++	IPI_DEV_SCP,
++	IPI_DEV_SSPM,
++	IPI_DEV_ADSP,
++	IPI_DEV_MCUPM,
++	IPI_DEV_CPUEB,
++	IPI_DEV_APUSYS,
++	IPI_DEV_GPUEB,
++	IPI_DEV_VCP,
++	IPI_DEV_TOTAL,
++};
++
++/* IPI transmission stage, used for timeout diagnostics. */
++enum ipi_stage {
++	SEND_MSG,
++	ISR_RECV_MSGV,
++	RECV_MSG,
++	SEND_ACK,
++	ISR_RECV_ACK,
++	RECV_ACK,
++	UNUSED = 0xF,
++};
++
++typedef int (*ipi_tx_cb_t)(void *);
++
++/**
++ * struct ipimon_s - one IPI timestamp probe
++ */
++struct ipimon_s {
++	unsigned short idx;
++	unsigned long long ts;
++};
++
++/**
++ * struct mtk_ipi_chan_table - per-channel runtime state
++ * @pin_send: send pin backing this channel
++ * @pin_recv: receive pin backing this channel
++ * @holder: 1 while a caller is waiting for the reply/ack
++ * @ipi_stage: current transmission stage (for timeout dumps)
++ * @ipi_seqno: sequence counter
++ * @ipi_record: timestamp probes for the last transfer
++ * @trysend_count: number of send attempts in the last transfer
++ * @polling_count: number of receive polls in the last transfer
++ */
++struct mtk_ipi_chan_table {
++	struct mtk_mbox_pin_send *pin_send;
++	struct mtk_mbox_pin_recv *pin_recv;
++	atomic_t holder;
++	unsigned int ipi_stage	: 4,
++		     ipi_seqno	: 28;
++	struct ipimon_s ipi_record[3];
++	int trysend_count;
++	int polling_count;
++};
++
++/**
++ * struct mtk_ipi_device - IPI endpoint group for one co-processor
++ * @name: device name
++ * @id: co-processor id (enum mtk_ipi_dev)
++ * @mbdev: backing mailbox device
++ * @table: per-channel runtime table
++ * @mutex_ipi_reg: serialises channel registration
++ * @pre_cb: optional callback run before a send
++ * @post_cb: optional callback run after a send
++ * @prdata: private data for @pre_cb/@post_cb
++ * @timeout_handler: optional callback on reply timeout
++ * @lock_monitor: protects the timestamp probes
++ * @ipi_last_done: id of the last completed IPI
++ * @ipi_inited: set once mtk_ipi_device_register() finished
++ * @ipi_chan_count: number of channels
++ */
++struct mtk_ipi_device {
++	const char *name;
++	int id;
++	struct mtk_mbox_device *mbdev;
++	struct mtk_ipi_chan_table *table;
++	struct mutex mutex_ipi_reg;
++	ipi_tx_cb_t pre_cb;
++	ipi_tx_cb_t post_cb;
++	void *prdata;
++	void (*timeout_handler)(int id);
++	spinlock_t lock_monitor;
++	int ipi_last_done;
++	int ipi_inited;
++	unsigned int ipi_chan_count;
++};
++
++/* IPI return values. */
++#define IPI_ACTION_DONE		0
++#define IPI_DEV_ILLEGAL		-1	/* device not initialised */
++#define IPI_DUPLEX		-2	/* channel already registered */
++#define IPI_UNAVAILABLE		-3	/* no pin defined for this id */
++#define IPI_NO_MSGBUF		-4	/* receiver has no message buffer */
++#define IPI_NO_MEMORY		-5	/* message larger than the pin */
++#define IPI_PIN_BUSY		-6	/* send pin busy */
++#define IPI_COMPL_TIMEOUT	-7	/* no reply within the timeout */
++#define IPI_PRE_CB_FAIL		-8	/* pre-callback failed */
++#define IPI_POST_CB_FAIL	-9	/* post-callback failed */
++#define IPI_ERR			-99	/* generic transport error */
++
++int mtk_ipi_device_register(struct mtk_ipi_device *ipidev,
++			    struct platform_device *pdev,
++			    struct mtk_mbox_device *mbox,
++			    unsigned int ipi_chan_count);
++int mtk_ipi_device_reset(struct mtk_ipi_device *ipidev);
++
++int mtk_ipi_register(struct mtk_ipi_device *ipidev, int ipi_id,
++		     mbox_pin_cb_t cb, void *prdata, void *msg);
++int mtk_ipi_unregister(struct mtk_ipi_device *ipidev, int ipi_id);
++
++int mtk_ipi_send(struct mtk_ipi_device *ipidev, int ipi_id, int opt,
++		 void *data, int len, int retry_timeout);
++int mtk_ipi_send_compl(struct mtk_ipi_device *ipidev, int ipi_id, int opt,
++		       void *data, int len, unsigned long timeout);
++int mtk_ipi_recv(struct mtk_ipi_device *ipidev, int ipi_id);
++int mtk_ipi_recv_reply(struct mtk_ipi_device *ipidev, int ipi_id,
++		       void *reply_data, int len);
++
++void ipi_monitor_dump(struct mtk_ipi_device *ipidev);
++void mtk_ipi_tracking(struct mtk_ipi_device *ipidev, bool en);
++
++#endif /* __MTK_TINYSYS_IPI_H__ */
+-- 
+2.53.0
+

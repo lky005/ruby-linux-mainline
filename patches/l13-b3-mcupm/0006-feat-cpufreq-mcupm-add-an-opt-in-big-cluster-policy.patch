@@ -1,0 +1,117 @@
+From 324ae0b47e8994eedc5379542c44775d5208ec93 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 07:20:14 +0800
+Subject: [PATCH 6/9] feat(cpufreq): mcupm: add an opt-in big-cluster policy
+
+- cluster1_opp now carries the 16 B-table frequencies; the driver only
+  consumes the frequencies, the firmware still owns the voltage
+- probe builds a policy for cluster1 only when mediatek,dvfs-big-core is
+  set; the default stays little-cluster-only with the big cluster parked
+- ruby dts exposes the switch as <0> by default
+
+Verified with a test DTB (switch=<1>, boot-l13-b4a): policy6 runs
+mcupm-cpufreq/schedutil at 650-2600 MHz, two A78 cores reach 2.6 GHz,
+an 8-thread load exercises both clusters, and a 45 s soak peaks at
+about 54 C with tainted=0.
+---
+ .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  |  2 ++
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi      | 23 +++++++++++++++++--
+ drivers/cpufreq/mtk-mcupm-cpufreq.c           | 16 +++++++------
+ 3 files changed, 32 insertions(+), 9 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index 920a6fcff..7c2698328 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -514,6 +514,8 @@ mcupm_share: reserve-memory-mcupm_share {
+ 	 */
+ 	mediatek,dvfs-activate = "full";
+ 	mediatek,dvfs-activate-delay-ms = <100>;
++	/* Set to 1 to register a big-cluster cpufreq policy (B4 evaluation). */
++	mediatek,dvfs-big-core = <0>;
+ 
+ 	/* little cluster (A55), 2000..500 MHz */
+ 	L-table = <0x7d0 0x7f 0x01 0x01
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index 469c69bab..d19eba908 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -46,12 +46,31 @@ cluster0_opp: opp-table-cluster0 {
+ 		opp-2000000000  { opp-hz = /bits/ 64 <2000000000>;  opp-microvolt = <1000000>; };
+ 	};
+ 
+-	/* B0: big cluster is pinned at the LK parking point (no voltage work) */
++	/*
++	 * Big cluster V/F slots match the B-table order handed to the MCUPM
++	 * firmware.  The mcupm-cpufreq driver only reads the frequencies; the
++	 * firmware owns the voltage, so the microvolt values are placeholders.
++	 */
+ 	cluster1_opp: opp-table-cluster1 {
+ 		compatible = "operating-points-v2";
+ 		opp-shared;
+ 
+-		opp-650000000 { opp-hz = /bits/ 64 <650000000>; opp-microvolt = <650000>; };
++		opp-650000000   { opp-hz = /bits/ 64 <650000000>;   opp-microvolt = <1000000>; };
++		opp-740000000   { opp-hz = /bits/ 64 <740000000>;   opp-microvolt = <1000000>; };
++		opp-910000000   { opp-hz = /bits/ 64 <910000000>;   opp-microvolt = <1000000>; };
++		opp-1040000000  { opp-hz = /bits/ 64 <1040000000>;  opp-microvolt = <1000000>; };
++		opp-1140000000  { opp-hz = /bits/ 64 <1140000000>;  opp-microvolt = <1000000>; };
++		opp-1300000000  { opp-hz = /bits/ 64 <1300000000>;  opp-microvolt = <1000000>; };
++		opp-1430000000  { opp-hz = /bits/ 64 <1430000000>;  opp-microvolt = <1000000>; };
++		opp-1540000000  { opp-hz = /bits/ 64 <1540000000>;  opp-microvolt = <1000000>; };
++		opp-1660000000  { opp-hz = /bits/ 64 <1660000000>;  opp-microvolt = <1000000>; };
++		opp-1800000000  { opp-hz = /bits/ 64 <1800000000>;  opp-microvolt = <1000000>; };
++		opp-1900000000  { opp-hz = /bits/ 64 <1900000000>;  opp-microvolt = <1000000>; };
++		opp-2000000000  { opp-hz = /bits/ 64 <2000000000>;  opp-microvolt = <1000000>; };
++		opp-2150000000  { opp-hz = /bits/ 64 <2150000000>;  opp-microvolt = <1000000>; };
++		opp-2275000000  { opp-hz = /bits/ 64 <2275000000>;  opp-microvolt = <1000000>; };
++		opp-2400000000  { opp-hz = /bits/ 64 <2400000000>;  opp-microvolt = <1000000>; };
++		opp-2600000000  { opp-hz = /bits/ 64 <2600000000>;  opp-microvolt = <1000000>; };
+ 	};
+ 
+ 	cpus {
+diff --git a/drivers/cpufreq/mtk-mcupm-cpufreq.c b/drivers/cpufreq/mtk-mcupm-cpufreq.c
+index ecad0e766..73c97b6c3 100644
+--- a/drivers/cpufreq/mtk-mcupm-cpufreq.c
++++ b/drivers/cpufreq/mtk-mcupm-cpufreq.c
+@@ -151,6 +151,7 @@ static struct dentry *mcupm_dvfs_dbgfs;
+ static struct delayed_work mcupm_activate_work;
+ static const char *mcupm_activate_level;
+ static u32 mcupm_activate_delay_ms = 15000;
++static u32 mcupm_big_core;
+ static bool mcupm_policy_registered;
+ 
+ static void mcupm_init_csram_repo(void)
+@@ -525,12 +526,13 @@ static int mcupm_cpufreq_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	/*
+-	 * Build a cpufreq policy only for the little cluster.  The OPP core
+-	 * needs every CPU to have an OPP node for dev_pm_opp_of_get_sharing_cpus()
+-	 * to succeed, so the big cluster keeps its single-point OPP table; we
+-	 * simply never register a policy for it here, leaving it to the
+-	 * firmware at the LK frequency.
++	 * The OPP core needs every CPU to have an OPP node for
++	 * dev_pm_opp_of_get_sharing_cpus() to succeed, so the big cluster
++	 * always carries an OPP table.  Only build a policy for it when the
++	 * DT opt-in is present; otherwise leave it parked at the LK frequency.
+ 	 */
++	of_property_read_u32(pdev->dev.of_node, "mediatek,dvfs-big-core",
++			     &mcupm_big_core);
+ 	cluster = 0;
+ 	for_each_possible_cpu(cpu) {
+ 		if (mcupm_dvfs_lookup(cpu))
+@@ -556,8 +558,8 @@ static int mcupm_cpufreq_probe(struct platform_device *pdev)
+ 			continue;
+ 		}
+ 
+-		/* Only the little cluster (LL, PVT index 0) gets a policy. */
+-		if (cluster != 0) {
++		/* Little cluster always; big cluster only on DT opt-in. */
++		if (cluster > (mcupm_big_core ? 1 : 0)) {
+ 			dev_pm_opp_of_cpumask_remove_table(&cpus);
+ 			cluster++;
+ 			continue;
+-- 
+2.53.0
+

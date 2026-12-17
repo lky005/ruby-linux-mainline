@@ -1,0 +1,10 @@
+#!/bin/sh
+# Plasma Desktop (Wayland) with the ruby Mesa 26.3.2 staging stack.
+export __EGL_VENDOR_LIBRARY_FILENAMES=/opt/mesa263/mesa.json
+export LD_LIBRARY_PATH=/opt/mesa263/usr/lib/aarch64-linux-gnu
+export LIBGL_DRIVERS_PATH=/opt/mesa263/usr/lib/aarch64-linux-gnu/dri
+export GBM_BACKENDS_PATH=/opt/mesa263/usr/lib/aarch64-linux-gnu/gbm
+export LD_PRELOAD=/usr/local/lib/ruby/libegl-gl-es-fallback.so
+export KWIN_COMPOSE=O2ES
+export PLASMA_DEFAULT_SHELL=org.kde.plasma.desktop
+exec /usr/bin/startplasma-wayland "$@"

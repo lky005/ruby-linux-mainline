@@ -1,0 +1,61 @@
+From 79b9934141c8b8d74fe7b8f28da52e307d2721eb Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 22:45:53 +0800
+Subject: [PATCH 1/7] Bluetooth: hci_sync: quiet expected sync train rejection
+
+The MT6635 advertises LMP Sync Train but rejects the optional
+HCI_OP_READ_SYNC_TRAIN_PARAMS with Command Disallowed (0x0c).  The
+helper already tolerates this status, but __hci_cmd_sync_status()
+still logs "Opcode 0x0c77 failed: -56" at error level.  Use
+__hci_cmd_sync() directly and handle the expected status quietly while
+still logging unexpected errors.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ net/bluetooth/hci_sync.c | 24 ++++++++++++++++--------
+ 1 file changed, 16 insertions(+), 8 deletions(-)
+
+diff --git a/net/bluetooth/hci_sync.c b/net/bluetooth/hci_sync.c
+index 986f697d7..693da4af7 100644
+--- a/net/bluetooth/hci_sync.c
++++ b/net/bluetooth/hci_sync.c
+@@ -5168,20 +5168,28 @@ static int hci_get_mws_transport_config_sync(struct hci_dev *hdev)
+ /* Check for Synchronization Train support */
+ static int hci_read_sync_train_params_sync(struct hci_dev *hdev)
+ {
+-	int err;
++	struct sk_buff *skb;
+ 
+ 	if (!lmp_sync_train_capable(hdev))
+ 		return 0;
+ 
+-	err = __hci_cmd_sync_status(hdev, HCI_OP_READ_SYNC_TRAIN_PARAMS,
+-				    0, NULL, HCI_CMD_TIMEOUT);
+-	/* The MT6635 advertises LMP Sync Train but rejects this optional
+-	 * command with Command Disallowed (0x0c).
+-	 */
+-	if (err == -EBADRQC)
++	skb = __hci_cmd_sync(hdev, HCI_OP_READ_SYNC_TRAIN_PARAMS, 0, NULL,
++			     HCI_CMD_TIMEOUT);
++	if (skb == ERR_PTR(-ENODATA))
+ 		return 0;
++	if (IS_ERR(skb)) {
++		/* The MT6635 advertises LMP Sync Train but rejects this
++		 * optional command with Command Disallowed (0x0c).
++		 */
++		if (PTR_ERR(skb) == -EBADRQC)
++			return 0;
++		bt_dev_err(hdev, "Opcode 0x%4.4x failed: %ld",
++			   HCI_OP_READ_SYNC_TRAIN_PARAMS, PTR_ERR(skb));
++		return PTR_ERR(skb);
++	}
+ 
+-	return err;
++	kfree_skb(skb);
++	return 0;
+ }
+ 
+ /* Enable Secure Connections if supported and configured */
+-- 
+2.53.0
+

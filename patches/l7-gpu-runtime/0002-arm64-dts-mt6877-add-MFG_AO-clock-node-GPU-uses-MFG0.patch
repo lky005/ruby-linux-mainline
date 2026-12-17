@@ -1,0 +1,52 @@
+From 850a5095f314374ca651524f0ec56855c9c14dbf Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 05:01:06 +0800
+Subject: [PATCH 2/3] arm64: dts: mt6877: add MFG_AO clock node, GPU uses
+ MFG0-5
+
+The MFGAO node provides mfg_ao_mfgpll1/4 consumed by the existing
+topckgen mfg_internal mux tree.  The GPU now takes all six MFG power
+domains: the XNU bring-up asserts MFG0/1 must already be on, and
+mainline genpd powers unused domains off.
+---
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index 4461762ab..d3d902a96 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -283,11 +283,14 @@ gpu: gpu@13000000 {
+ 			clocks = <&mfgcfg CLK_MFG_BG3D>;
+ 			clock-names = "core";
+ 
+-			power-domains = <&power MT6877_POWER_DOMAIN_MFG2>,
++			power-domains = <&power MT6877_POWER_DOMAIN_MFG0>,
++					<&power MT6877_POWER_DOMAIN_MFG1>,
++					<&power MT6877_POWER_DOMAIN_MFG2>,
+ 					<&power MT6877_POWER_DOMAIN_MFG3>,
+ 					<&power MT6877_POWER_DOMAIN_MFG4>,
+ 					<&power MT6877_POWER_DOMAIN_MFG5>;
+-			power-domain-names = "core0", "core1", "core2", "core3";
++			power-domain-names = "mfg0", "mfg1",
++					     "core0", "core1", "core2", "core3";
+ 		};
+ 
+ 		mfgcfg: clock-controller@13fbf000 {
+@@ -296,6 +299,13 @@ mfgcfg: clock-controller@13fbf000 {
+ 			#clock-cells = <1>;
+ 		};
+ 
++		mfgao: clock-controller@13fa0000 {
++			compatible = "mediatek,mt6877-mfgao";
++			reg = <0 0x13fa0000 0 0x1000>,
++			      <0 0x13fbf000 0 0x1000>;
++			#clock-cells = <1>;
++		};
++
+ 		ufshci: ufs@11270000 {
+ 			compatible = "mediatek,mt8183-ufshci";
+ 			reg = <0 0x11270000 0 0x2300>;
+-- 
+2.53.0
+

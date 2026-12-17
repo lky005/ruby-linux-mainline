@@ -1,0 +1,38 @@
+From 3ca056188b4bc91f6d330a7337f66985ce35b9b1 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 09:05:27 +0800
+Subject: [PATCH 2/5] arm64: dts: mt6877: add 256 MiB CMA pool at low DRAM
+
+The kmsro/panfrost scanout path needs more than the 32 MiB default CMA.
+The bring-up image worked around this with "cma=256M" on the command
+line.  Describe the pool in DT and pin it to 0xd0000000..0xe0000000,
+the same placement used by the bring-up parameter, because the display
+scanout path cannot use the high address the kernel picks by default.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index a6b83b5af..e368e59d9 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -46,6 +46,14 @@ ramoops@48090000 {
+ 			pmsg-size = <0x10000>;
+ 			no-map;
+ 		};
++
++		linux,cma {
++			compatible = "shared-dma-pool";
++			reusable;
++			size = <0x00 0x10000000>;
++			alloc-ranges = <0x00 0xd0000000 0x00 0x10000000>;
++			linux,cma-default;
++		};
+ 	};
+ 
+ 	vufs_vcc_reg: regulator-vufs-vcc {
+-- 
+2.53.0
+

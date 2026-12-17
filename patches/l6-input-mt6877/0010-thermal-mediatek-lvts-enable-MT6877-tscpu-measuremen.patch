@@ -1,0 +1,343 @@
+From 8a2fa67caf8810a84f1ffcf1293d04364ac1d4dc Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 01:38:46 +0800
+Subject: [PATCH 10/10] thermal: mediatek: lvts: enable MT6877 tscpu
+ measurement path
+
+Userspace experiments on ruby showed the bootloader leaves the LVTS
+block in software reset and with the hardware protection enabled but
+zeroed stage thresholds; enabling the sensors then evaluates raw 0 as
+~280C and stage-3 protection resets the SoC during boot. The mainline
+sequence also needs the vendor tscpu quirks to return normalized
+measurements:
+
+- reset both the AP (RST0 bit0) and MCU (RST4 bit12) thermal software
+  resets through the infracfg reset controller before init;
+- connect with the vendor stream (second command 0xC502FC55), init
+  with the vendor device-config stream ending in manual (non-auto-RCK)
+  mode;
+- calibrate EDATA with the runtime RCK count (efuse count * RC >> 14),
+  as the raw efuse count makes the temperature raw off by ~5.8x;
+- disable the hardware protection masks (PROTCTL, vendor
+  lvts_disable_all_hw_protect()) before enabling sensors; threshold
+  values are not touched;
+- measure on demand: select the sensor (device reg 0x0D = 0x10 | id),
+  kick a single immediate conversion through MSRCTL1 and read IMMD.
+
+Verified in userspace first (RCK counts match efuse, temp raw ~0x41E4
+=> ~22.6C at ambient).
+
+Safety-Review: docs/en/safety.md
+---
+ .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  |  11 +-
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi      |   2 +
+ drivers/clk/mediatek/clk-mt6877-infra_ao.c    |   4 +
+ drivers/thermal/mediatek/lvts_thermal.c       | 133 ++++++++++++++++--
+ 4 files changed, 132 insertions(+), 18 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index 70cc9a827..121be1765 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -234,16 +234,11 @@ lvts_calib: lvts-calib@1c0 {
+ 	};
+ };
+ 
+-/*
+- * Keep LVTS disabled until the tscpu measurement format is understood:
+- * with the mainline sequence the block needs a thermal soft-reset release
+- * and the hardware protection disabled (PROTCTL), otherwise raw==0 is
+- * interpreted as ~280C and stage-3 protection resets the SoC during boot
+- * (see docs/en/safety.md). Probe scaffolding kept for the
+- * next round.
++/* LVTS bring-up recipe validated in userspace (L6-record): thermal soft
++ * reset release, HW protection mask disable, manual per-sensor measure.
+  */
+ &lvts_ap {
+-	status = "disabled";
++	status = "okay";
+ };
+ 
+ / {
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index 587d07d51..4461762ab 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -184,6 +184,8 @@ lvts_ap: thermal-sensor@1100b000 {
+ 			reg = <0 0x1100b000 0 0x1000>;
+ 			interrupts = <GIC_SPI 213 IRQ_TYPE_LEVEL_HIGH>;
+ 			clocks = <&infracfg_ao CLK_IFRAO_THERM>;
++			resets = <&infracfg_ao 3>, <&infracfg_ao 4>;
++			reset-names = "lvts", "lvts-mcu";
+ 			nvmem-cells = <&lvts_calib>;
+ 			nvmem-cell-names = "lvts-calib-data-1";
+ 			#thermal-sensor-cells = <1>;
+diff --git a/drivers/clk/mediatek/clk-mt6877-infra_ao.c b/drivers/clk/mediatek/clk-mt6877-infra_ao.c
+index 508192e78..90d9db847 100644
+--- a/drivers/clk/mediatek/clk-mt6877-infra_ao.c
++++ b/drivers/clk/mediatek/clk-mt6877-infra_ao.c
+@@ -176,12 +176,16 @@ static u16 infra_ao_rst_ofs[] = {
+ 	INFRA_RST1_SET_OFFSET,
+ 	INFRA_RST2_SET_OFFSET,
+ 	INFRA_RST3_SET_OFFSET,
++	INFRA_RST0_SET_OFFSET,
++	INFRA_RST4_SET_OFFSET,
+ };
+ 
+ static u16 infra_ao_rst_idx_map[] = {
+ 	[0] = 0 * RST_NR_PER_BANK + 15, /* UFS HCI reset */
+ 	[1] = 1 * RST_NR_PER_BANK + 7,  /* UFS UniPro reset */
+ 	[2] = 2 * RST_NR_PER_BANK + 21, /* UFS Crypto reset */
++	[3] = 3 * RST_NR_PER_BANK + 0,  /* AP thermal software reset */
++	[4] = 4 * RST_NR_PER_BANK + 12, /* MCU thermal software reset */
+ };
+ 
+ static const struct mtk_clk_rst_desc infra_ao_rst_desc = {
+diff --git a/drivers/thermal/mediatek/lvts_thermal.c b/drivers/thermal/mediatek/lvts_thermal.c
+index 6c2ad8ec9..0147c7846 100644
+--- a/drivers/thermal/mediatek/lvts_thermal.c
++++ b/drivers/thermal/mediatek/lvts_thermal.c
+@@ -40,6 +40,7 @@
+ #define LVTS_CALSCALE(__base)	(__base + 0x0048)
+ #define LVTS_ID(__base)			(__base + 0x004C)
+ #define LVTS_CONFIG(__base)		(__base + 0x0050)
++#define LVTS_RDATA0(__base)		(__base + 0x00B0)
+ #define LVTS_EDATA00(__base)	(__base + 0x0054)
+ #define LVTS_EDATA01(__base)	(__base + 0x0058)
+ #define LVTS_EDATA02(__base)	(__base + 0x005C)
+@@ -160,6 +161,8 @@ struct lvts_data {
+ 	int gt_calib_bit_offset;
+ 	unsigned int def_calibration;
+ 	u16 msr_offset;
++	unsigned char disable_hw_protect:1;
++	unsigned char manual_temp:1;
+ };
+ 
+ struct lvts_sensor {
+@@ -186,6 +189,7 @@ struct lvts_ctrl {
+ struct lvts_domain {
+ 	struct lvts_ctrl *lvts_ctrl;
+ 	struct reset_control *reset;
++	struct reset_control *reset_mcu;
+ 	struct clk *clk;
+ 	int num_lvts_ctrl;
+ 	void __iomem *base;
+@@ -338,6 +342,8 @@ static u32 lvts_temp_to_raw_mt8196(int temperature, int temp_factor)
+ 	return div_s64((s64)temp_factor << 14, raw_temp);
+ }
+ 
++static void lvts_dev_write(struct lvts_ctrl *lvts_ctrl, u8 reg, u8 data);
++
+ static int lvts_get_temp(struct thermal_zone_device *tz, int *temp)
+ {
+ 	struct lvts_sensor *lvts_sensor = thermal_zone_device_priv(tz);
+@@ -359,6 +365,14 @@ static int lvts_get_temp(struct thermal_zone_device *tz, int *temp)
+ 	 * 16	: Valid temperature
+ 	 * 15-0	: Raw temperature
+ 	 */
++	if (lvts_data->manual_temp) {
++		static const u32 imm_bits[] = { BIT(4), BIT(5), BIT(6), BIT(9) };
++
++		writel(0, LVTS_MSRCTL1(lvts_ctrl->base));
++		lvts_dev_write(lvts_ctrl, 0x0D, 0x10 | lvts_sensor->id);
++		writel(imm_bits[lvts_sensor->id], LVTS_MSRCTL1(lvts_ctrl->base));
++	}
++
+ 	rc = readl_poll_timeout(msr, value, value & BIT(16),
+ 				LVTS_MSR_READ_WAIT_US, LVTS_MSR_READ_TIMEOUT_US);
+ 
+@@ -1084,15 +1098,25 @@ static int lvts_irq_init(struct lvts_ctrl *lvts_ctrl)
+ 	return 0;
+ }
+ 
+-static int lvts_domain_reset(struct device *dev, struct reset_control *reset)
++static int lvts_domain_reset(struct device *dev, struct lvts_domain *lvts_td)
+ {
+ 	int ret;
+ 
+-	ret = reset_control_assert(reset);
++	ret = reset_control_assert(lvts_td->reset);
+ 	if (ret)
+ 		return ret;
++	if (lvts_td->reset_mcu) {
++		ret = reset_control_assert(lvts_td->reset_mcu);
++		if (ret)
++			return ret;
++	}
+ 
+-	return reset_control_deassert(reset);
++	ret = reset_control_deassert(lvts_td->reset);
++	if (ret)
++		return ret;
++	if (lvts_td->reset_mcu)
++		return reset_control_deassert(lvts_td->reset_mcu);
++	return 0;
+ }
+ 
+ /*
+@@ -1143,6 +1167,42 @@ static int lvts_ctrl_initialize(struct device *dev, struct lvts_ctrl *lvts_ctrl)
+ 	return 0;
+ }
+ 
++
++/*
++ * ASIF device register access (vendor CONFIG command stream):
++ * write: 0xC1030000 | reg << 8 | data, read: 0xC1020000 | reg << 8,
++ * data is returned in LVTS_RDATA0.
++ */
++static void lvts_dev_write(struct lvts_ctrl *lvts_ctrl, u8 reg, u8 data)
++{
++	u32 cmd = 0xC1030000u | ((u32)reg << 8) | data;
++	int i;
++
++	writel(cmd, LVTS_CONFIG(lvts_ctrl->base));
++	for (i = 0; i < 100; i++) {
++		if (!(readl(LVTS_CONFIG(lvts_ctrl->base)) & BIT(24)))
++			break;
++		udelay(2);
++	}
++	udelay(3);
++}
++
++static u32 lvts_dev_read_data(struct lvts_ctrl *lvts_ctrl)
++{
++	u32 cmd = 0xC1020000u;
++	int i;
++
++	writel(cmd, LVTS_CONFIG(lvts_ctrl->base));
++	for (i = 0; i < 100; i++) {
++		if (!(readl(LVTS_CONFIG(lvts_ctrl->base)) & BIT(24)))
++			break;
++		udelay(2);
++	}
++	udelay(5);
++
++	return readl(LVTS_RDATA0(lvts_ctrl->base));
++}
++
+ static int lvts_ctrl_calibrate(struct device *dev, struct lvts_ctrl *lvts_ctrl)
+ {
+ 	int i;
+@@ -1159,7 +1219,29 @@ static int lvts_ctrl_calibrate(struct device *dev, struct lvts_ctrl *lvts_ctrl)
+ 	 * Bits:
+ 	 *
+ 	 * 20-0 : Efuse value for normalization data
++	 *
++	 * On the tscpu variant the efuse count must be normalized with the
++	 * runtime RC calibration count (vendor lvts_efuse_setting()); with
++	 * the raw efuse count the temperature raw is off by ~5.8x.
+ 	 */
++	if (lvts_ctrl->lvts_data->manual_temp) {
++		lvts_for_each_valid_sensor(i, lvts_ctrl) {
++			u32 rc;
++
++			lvts_dev_write(lvts_ctrl, 0x0E, 0x00);
++			lvts_dev_write(lvts_ctrl, 0x0D, i);
++			lvts_dev_write(lvts_ctrl, 0x06, 0xB8);
++			lvts_dev_write(lvts_ctrl, 0x05, 0x00);
++			lvts_dev_write(lvts_ctrl, 0x04, 0x20);
++			lvts_dev_write(lvts_ctrl, 0x03, 0x02);
++			udelay(60);
++			rc = lvts_dev_read_data(lvts_ctrl) & 0xFFFFFF;
++			lvts_dev_write(lvts_ctrl, 0x0D, 0x10 | i);
++			if (rc)
++				lvts_ctrl->calibration[i] =
++					(u32)(((u64)rc * lvts_ctrl->calibration[i]) >> 14);
++		}
++	}
+ 	for (i = 0; i < LVTS_SENSOR_MAX; i++)
+ 		writel(lvts_ctrl->calibration[i], lvts_edata[i]);
+ 
+@@ -1279,6 +1361,17 @@ static int lvts_ctrl_configure(struct device *dev, struct lvts_ctrl *lvts_ctrl)
+ 	value = LVTS_FILTER_INTERVAL << 16 | LVTS_SENSOR_INTERVAL;
+ 	writel(value, LVTS_MONCTL2(lvts_ctrl->base));
+ 
++	/*
++	 * The bootloader leaves the thermal protection enabled with
++	 * zeroed stage thresholds on this SoC: enabling the sensors then
++	 * trips stage 3 and resets the SoC. Disable the protection masks
++	 * (vendor lvts_disable_all_hw_protect()); threshold values are
++	 * not modified.
++	 */
++	if (lvts_ctrl->lvts_data->disable_hw_protect)
++		writel((readl(LVTS_PROTCTL(lvts_ctrl->base)) & ~0xFFFFu) | 0x3FFFu,
++		       LVTS_PROTCTL(lvts_ctrl->base));
++
+ 	return lvts_irq_init(lvts_ctrl);
+ }
+ 
+@@ -1357,7 +1450,10 @@ static int lvts_ctrl_start(struct device *dev, struct lvts_ctrl *lvts_ctrl)
+ 		 * That configuration will ignore the filtering and the delays
+ 		 * introduced in MONCTL1 and MONCTL2
+ 		 */
+-		writel(sensor_map, LVTS_MSRCTL1(lvts_ctrl->base));
++		if (lvts_ctrl->lvts_data->manual_temp)
++			writel(0, LVTS_MSRCTL1(lvts_ctrl->base));
++		else
++			writel(sensor_map, LVTS_MSRCTL1(lvts_ctrl->base));
+ 	} else {
+ 		/*
+ 		 * Bits:
+@@ -1380,7 +1476,7 @@ static int lvts_domain_init(struct device *dev, struct lvts_domain *lvts_td,
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = lvts_domain_reset(dev, lvts_td->reset);
++	ret = lvts_domain_reset(dev, lvts_td);
+ 	if (ret) {
+ 		dev_dbg(dev, "Failed to reset domain");
+ 		return ret;
+@@ -1483,9 +1579,14 @@ static int lvts_probe(struct platform_device *pdev)
+ 	 * be running on a different bootchain with reduced firmwares or using
+ 	 * firmwares with reduced functionality.
+ 	 */
+-	lvts_td->reset = devm_reset_control_get_optional_exclusive(dev, NULL);
++	lvts_td->reset = devm_reset_control_get_optional_exclusive(dev, "lvts");
++	if (!lvts_td->reset)
++		lvts_td->reset = devm_reset_control_get_optional_exclusive(dev, NULL);
+ 	if (IS_ERR(lvts_td->reset))
+ 		return dev_err_probe(dev, PTR_ERR(lvts_td->reset), "Failed to get reset control\n");
++	lvts_td->reset_mcu = devm_reset_control_get_optional_exclusive(dev, "lvts-mcu");
++	if (IS_ERR(lvts_td->reset_mcu))
++		return dev_err_probe(dev, PTR_ERR(lvts_td->reset_mcu), "Failed to get MCU reset control\n");
+ 
+ 	irq = platform_get_irq(pdev, 0);
+ 	if (irq < 0)
+@@ -2199,18 +2300,30 @@ static const struct lvts_ctrl_data mt6877_lvts_ap_data_ctrl[] = {
+ 	},
+ };
+ 
++/* Vendor tscpu streams: the second connect command uses 0xFC55 on
++ * MT6877 (the default 0xFF55 leaves the device unresponsive), and the
++ * init stream ends with the device in manual (non-auto-RCK) mode.
++ */
++static const u32 mt6877_conn_cmds[] = { 0xC103FFFF, 0xC502FC55 };
++static const u32 mt6877_init_cmds[] = {
++	0xC1030300, 0xC10307A6, 0xC1030500, 0xC1030420, 0xC1030A8C,
++	0xC1030CFC, 0xC103098D, 0xC10308F1, 0xC1030E00, 0xC10306B8,
++};
++
+ static const struct lvts_data mt6877_lvts_ap_data = {
+ 	.lvts_ctrl	= mt6877_lvts_ap_data_ctrl,
+-	.conn_cmd	= default_conn_cmds,
+-	.init_cmd	= default_init_cmds,
++	.conn_cmd	= mt6877_conn_cmds,
++	.init_cmd	= mt6877_init_cmds,
+ 	.num_lvts_ctrl	= ARRAY_SIZE(mt6877_lvts_ap_data_ctrl),
+-	.num_conn_cmd	= ARRAY_SIZE(default_conn_cmds),
+-	.num_init_cmd	= ARRAY_SIZE(default_init_cmds),
++	.num_conn_cmd	= ARRAY_SIZE(mt6877_conn_cmds),
++	.num_init_cmd	= ARRAY_SIZE(mt6877_init_cmds),
+ 	.temp_factor	= LVTS_COEFF_A_MT8195,
+ 	.temp_offset	= LVTS_COEFF_B_MT8195,
+ 	.gt_calib_bit_offset = 24,
+ 	.def_calibration = 35000,
+ 	.num_cal_offsets = LVTS_NUM_CAL_OFFSETS_MT7988,
++	.disable_hw_protect = 1,
++	.manual_temp = 1,
+ 	.ops = &lvts_platform_ops_mt7988,
+ };
+ 
+-- 
+2.53.0
+

@@ -1,0 +1,92 @@
+From 459f01c506121b1ecde1767006b67b4c767789a9 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 16:22:10 +0800
+Subject: [PATCH 4/4] drm/panfrost: make devfreq boost state idempotent
+
+Track whether the fast OPP boost is active and re-request it whenever a job is submitted without an active boost. This closes suspend/resume and busy-count edge cases that could leave a job running at the lowest OPP. Verified on MT6877 ruby with 6 cold-start glmark runs and repeated settings app launches, zero gpu sched timeouts, tainted=0.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/gpu/drm/panfrost/panfrost_devfreq.c | 23 +++++++++++++++++----
+ drivers/gpu/drm/panfrost/panfrost_devfreq.h |  1 +
+ 2 files changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_devfreq.c b/drivers/gpu/drm/panfrost/panfrost_devfreq.c
+index 962e0cfbb..4d8018242 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_devfreq.c
++++ b/drivers/gpu/drm/panfrost/panfrost_devfreq.c
+@@ -73,8 +73,14 @@ static void panfrost_devfreq_boost_work(struct work_struct *work)
+ 	 * down: panfrost_devfreq_suspend() drops the boost before the power
+ 	 * domains are turned off.
+ 	 */
+-	if (idle && pm_runtime_active(dev))
++	if (idle && pm_runtime_active(dev)) {
+ 		dev_pm_qos_update_request(&pfdevfreq->boost_req, 0);
++
++		spin_lock_irqsave(&pfdevfreq->lock, irqflags);
++		if (pfdevfreq->busy_count == 0)
++			pfdevfreq->boost_active = false;
++		spin_unlock_irqrestore(&pfdevfreq->lock, irqflags);
++	}
+ }
+ 
+ static int panfrost_devfreq_get_dev_status(struct device *dev,
+@@ -294,6 +300,8 @@ void panfrost_devfreq_suspend(struct panfrost_device *pfdev)
+ 
+ 	cancel_delayed_work_sync(&pfdevfreq->boost_work);
+ 
++	scoped_guard(spinlock_irqsave, &pfdevfreq->lock)
++		pfdevfreq->boost_active = false;
+ 	if (dev_pm_qos_request_active(&pfdevfreq->boost_req))
+ 		dev_pm_qos_update_request(&pfdevfreq->boost_req, 0);
+ 
+@@ -303,7 +311,7 @@ void panfrost_devfreq_suspend(struct panfrost_device *pfdev)
+ void panfrost_devfreq_record_busy(struct panfrost_devfreq *pfdevfreq)
+ {
+ 	unsigned long irqflags;
+-	bool first;
++	bool first, need_boost;
+ 
+ 	if (!pfdevfreq->devfreq)
+ 		return;
+@@ -313,6 +321,8 @@ void panfrost_devfreq_record_busy(struct panfrost_devfreq *pfdevfreq)
+ 	panfrost_devfreq_update_utilization(pfdevfreq);
+ 
+ 	first = !pfdevfreq->busy_count;
++	need_boost = !pfdevfreq->boost_active;
++	pfdevfreq->boost_active = true;
+ 	pfdevfreq->busy_count++;
+ 
+ 	spin_unlock_irqrestore(&pfdevfreq->lock, irqflags);
+@@ -322,9 +332,14 @@ void panfrost_devfreq_record_busy(struct panfrost_devfreq *pfdevfreq)
+ 	 * simple_ondemand only reacts on its next poll, which can be far
+ 	 * longer than the job timeout if the GPU has been idle for a while.
+ 	 * Raise the minimum frequency for as long as jobs are in flight.
++	 *
++	 * Re-request the boost whenever it is not active as well, so a
++	 * suspend/resume cycle or a missed idle transition cannot leave a
++	 * submitted job running at the lowest OPP.
+ 	 */
+-	if (first) {
+-		cancel_delayed_work_sync(&pfdevfreq->boost_work);
++	if (first || need_boost) {
++		if (first)
++			cancel_delayed_work_sync(&pfdevfreq->boost_work);
+ 		dev_pm_qos_update_request(&pfdevfreq->boost_req,
+ 					  pfdevfreq->fast_rate / 1000);
+ 	}
+diff --git a/drivers/gpu/drm/panfrost/panfrost_devfreq.h b/drivers/gpu/drm/panfrost/panfrost_devfreq.h
+index 8b24a4f5a..bb540b628 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_devfreq.h
++++ b/drivers/gpu/drm/panfrost/panfrost_devfreq.h
+@@ -26,6 +26,7 @@ struct panfrost_devfreq {
+ 
+ 	struct dev_pm_qos_request boost_req;
+ 	struct delayed_work boost_work;
++	bool boost_active;
+ 
+ 	ktime_t busy_time;
+ 	ktime_t idle_time;
+-- 
+2.53.0
+

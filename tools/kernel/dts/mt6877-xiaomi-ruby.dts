@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * Xiaomi Redmi Note 12 Pro 5G (ruby), MediaTek MT6877 (Dimensity 920)
+ *
+ * Mainline-style board DTS (L1): serial, USB NCM peripheral, ramoops.
+ */
+
+/dts-v1/;
+
+#include "mt6877.dtsi"
+#include "mt6877-display.dtsi"
+
+/ {
+	model = "Xiaomi Redmi Note 12 Pro 5G (ruby)";
+	compatible = "xiaomi,ruby", "mediatek,mt6877";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		bootargs = "console=tty0";
+		stdout-path = "serial0:921600n8";
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 0 0x40000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		ramoops@48090000 {
+			compatible = "ramoops";
+			reg = <0 0x48090000 0 0xe0000>;
+			record-size = <0x40000>;
+			console-size = <0x40000>;
+			pmsg-size = <0x10000>;
+			no-map;
+		};
+	};
+
+	vufs_vcc_reg: regulator-vufs-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "vufs-vcc";
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	vufs_vccq2_reg: regulator-vufs-vccq2 {
+		compatible = "regulator-fixed";
+		regulator-name = "vufs-vccq2";
+		regulator-always-on;
+		regulator-boot-on;
+	};
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&u3phy0 {
+	status = "okay";
+};
+
+&u2port0 {
+	mediatek,pre-emphasis = <2>;
+	mediatek,discth = <13>;
+	mediatek,eye-src = <4>;
+	mediatek,eye-vrt = <6>;
+	mediatek,eye-term = <3>;
+};
+
+&ssusb {
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	status = "okay";
+};
+
+&ufsphy {
+	status = "okay";
+};
+
+&ufshci {
+	vcc-supply = <&vufs_vcc_reg>;
+	vccq2-supply = <&vufs_vccq2_reg>;
+	status = "okay";
+};

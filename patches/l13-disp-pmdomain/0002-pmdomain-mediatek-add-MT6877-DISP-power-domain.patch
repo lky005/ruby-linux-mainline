@@ -1,0 +1,89 @@
+From 8581e4a6d9e4fe2b8f31b9b7dfa2ae2e8aae637c Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 17:39:53 +0800
+Subject: [PATCH 2/4] pmdomain: mediatek: add MT6877 DISP power domain
+
+Add the display power domain (DISP) for MT6877 following the vendor
+clk-mt6877-pg.c register layout and the MT8192 mainline binding:
+DIS0_PWR_CON at SPM+0x0e48, PWR_STATUS/2ND bit 18, SRAM_PDN bit 8 /
+ack bit 12, and the three MM bus-protection steps.
+
+The hardware does not always acknowledge clearing the display bus
+protection (the vendor driver ignores the clear ack as well), so use
+BUS_PROT_WR_IGN for the three steps, matching what MT8192 does for
+MM_DISP. Keep the domain always-on for now, as on the bring-up branch.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/pmdomain/mediatek/mt6877-pm-domains.h | 41 +++++++++++++++++++
+ 1 file changed, 41 insertions(+)
+
+diff --git a/drivers/pmdomain/mediatek/mt6877-pm-domains.h b/drivers/pmdomain/mediatek/mt6877-pm-domains.h
+index a5aebfcd6..42e3af2dd 100644
+--- a/drivers/pmdomain/mediatek/mt6877-pm-domains.h
++++ b/drivers/pmdomain/mediatek/mt6877-pm-domains.h
+@@ -26,6 +26,7 @@ enum {
+ 	MT6877_POWER_DOMAIN_MFG4,
+ 	MT6877_POWER_DOMAIN_MFG5,
+ 	MT6877_POWER_DOMAIN_CONN,
++	MT6877_POWER_DOMAIN_DISP,
+ 	MT6877_POWER_DOMAIN_NR,
+ };
+ 
+@@ -33,6 +34,19 @@ enum {
+ #define MT6877_TOP_AXI_PROT_EN_CONN_CLR		0x02a4
+ #define MT6877_TOP_AXI_PROT_EN_CONN_STA1	0x0228
+ 
++/* MM (display) bus protection: PROTECTEN_MM SET/CLR/STA1, vendor
++ * clk-mt6877-pg.c:189/192/256-284.
++ */
++#define MT6877_TOP_AXI_PROT_EN_MM_SET			0x02d4
++#define MT6877_TOP_AXI_PROT_EN_MM_CLR			0x02d8
++#define MT6877_TOP_AXI_PROT_EN_MM_STA1			0x02ec
++#define MT6877_TOP_AXI_PROT_EN_DISP_STEP1		(BIT(0) | BIT(2) | BIT(10) | \
++							 BIT(12) | BIT(14) | BIT(16) | \
++							 BIT(24) | BIT(26))
++#define MT6877_TOP_AXI_PROT_EN_DISP_STEP2		BIT(6)
++#define MT6877_TOP_AXI_PROT_EN_MM_DISP_STEP3		(BIT(1) | BIT(3) | BIT(15) | \
++							 BIT(17) | BIT(25) | BIT(27))
++
+ static const struct scpsys_domain_data scpsys_domain_data_mt6877[] = {
+ 	[MT6877_POWER_DOMAIN_MFG0] = {
+ 		.name = "mfg0",
+@@ -109,6 +123,33 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6877[] = {
+ 		},
+ 		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
+ 	},
++	[MT6877_POWER_DOMAIN_DISP] = {
++		.name = "disp",
++		.sta_mask = BIT(18),
++		.ctl_offs = 0x0e48,
++		.pwr_sta_offs = 0x0ef0,
++		.pwr_sta2nd_offs = 0x0ef4,
++		.sram_pdn_bits = GENMASK(8, 8),
++		.sram_pdn_ack_bits = GENMASK(12, 12),
++		.bp_cfg = {
++			BUS_PROT_WR_IGN(INFRA,
++					MT6877_TOP_AXI_PROT_EN_DISP_STEP1,
++					MT6877_TOP_AXI_PROT_EN_MM_SET,
++					MT6877_TOP_AXI_PROT_EN_MM_CLR,
++					MT6877_TOP_AXI_PROT_EN_MM_STA1),
++			BUS_PROT_WR_IGN(INFRA,
++					MT6877_TOP_AXI_PROT_EN_DISP_STEP2,
++					MT6877_TOP_AXI_PROT_EN_CONN_SET,
++					MT6877_TOP_AXI_PROT_EN_CONN_CLR,
++					MT6877_TOP_AXI_PROT_EN_CONN_STA1),
++			BUS_PROT_WR_IGN(INFRA,
++					MT6877_TOP_AXI_PROT_EN_MM_DISP_STEP3,
++					MT6877_TOP_AXI_PROT_EN_MM_SET,
++					MT6877_TOP_AXI_PROT_EN_MM_CLR,
++					MT6877_TOP_AXI_PROT_EN_MM_STA1),
++		},
++		.caps = MTK_SCPD_ALWAYS_ON,
++	},
+ };
+ 
+ static const struct scpsys_soc_data mt6877_scpsys_data = {
+-- 
+2.53.0
+

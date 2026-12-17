@@ -1,0 +1,15 @@
+[Unit]
+Description=ruby: import WiFi NVRAM from nvdata partition
+DefaultDependencies=no
+After=systemd-udevd.service
+Wants=systemd-udevd.service
+Before=NetworkManager.service display-manager.service
+ConditionPathExists=!/var/lib/ruby-nvram-import.done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ruby-nvram-import.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target

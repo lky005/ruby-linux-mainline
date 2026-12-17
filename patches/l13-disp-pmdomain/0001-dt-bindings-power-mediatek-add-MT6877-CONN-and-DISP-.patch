@@ -1,0 +1,30 @@
+From d2ce971ab8ba73399ccb893bb9fb2fb8822b5c96 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 17:39:53 +0800
+Subject: [PATCH 1/4] dt-bindings: power: mediatek: add MT6877 CONN and DISP
+ power domains
+
+Add the connectivity and display power domain IDs for MT6877. The CONN
+domain is already modeled in the driver and referenced by the ruby DT;
+the DISP domain will be used by the display, SMI and IOMMU nodes.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ include/dt-bindings/power/mt6877-power.h | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/include/dt-bindings/power/mt6877-power.h b/include/dt-bindings/power/mt6877-power.h
+index 75029cb93..e35369892 100644
+--- a/include/dt-bindings/power/mt6877-power.h
++++ b/include/dt-bindings/power/mt6877-power.h
+@@ -8,5 +8,7 @@
+ #define MT6877_POWER_DOMAIN_MFG3	3
+ #define MT6877_POWER_DOMAIN_MFG4	4
+ #define MT6877_POWER_DOMAIN_MFG5	5
++#define MT6877_POWER_DOMAIN_CONN	6
++#define MT6877_POWER_DOMAIN_DISP	7
+ 
+ #endif /* _DT_BINDINGS_POWER_MT6877_POWER_H */
+-- 
+2.53.0
+

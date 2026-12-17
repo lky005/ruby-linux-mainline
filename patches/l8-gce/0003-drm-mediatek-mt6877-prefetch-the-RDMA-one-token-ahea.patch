@@ -1,0 +1,150 @@
+From 3788c703614712ce88b5f2acc0d9db1234d3d719 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 18:01:30 +0800
+Subject: [PATCH] drm/mediatek: mt6877: prefetch the RDMA one token ahead of
+ the video start
+
+Waiting for the first DSI SOF still lets rare boots show one empty
+frame (START -> SOF -> GCE wake).  Invert the handshake: the DSI arms a
+GCE sync token (USER_0, 601) immediately before it starts the video
+stream, and the CRTC packet waits on that token.  The RDMA prefetch
+then completes just before the first frame is transmitted; the engine
+reset already happened in poweron so a source running slightly before
+video is safe (L7.3 invariant).
+---
+ .../boot/dts/mediatek/mt6877-display.dtsi     |  1 +
+ drivers/gpu/drm/mediatek/mtk_crtc.c           | 13 ++++------
+ drivers/gpu/drm/mediatek/mtk_disp_drv.h       |  3 +++
+ drivers/gpu/drm/mediatek/mtk_dsi.c            | 24 +++++++++++++++++++
+ 4 files changed, 33 insertions(+), 8 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+index d171a4365..e9dc5cdfa 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+@@ -116,6 +116,7 @@ dsi: dsi-controller@14013000 {
+ 		compatible = "mediatek,mt6877-dsi";
+ 		reg = <0 0x14013000 0 0x1000>;
+ 		interrupts = <GIC_SPI 313 IRQ_TYPE_LEVEL_HIGH>;
++		mediatek,gce = <&gce>;
+ 		clocks = <&mmsys CLK_MM_DSI0>, <&mmsys CLK_MM_DSI0_DSI_CK_DOMAIN>, <&mipi_tx0>;
+ 		clock-names = "engine", "digital", "hs";
+ 		phys = <&mipi_tx0>;
+diff --git a/drivers/gpu/drm/mediatek/mtk_crtc.c b/drivers/gpu/drm/mediatek/mtk_crtc.c
+index ed521c2fa..a810bd67c 100644
+--- a/drivers/gpu/drm/mediatek/mtk_crtc.c
++++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
+@@ -34,12 +34,6 @@
+ /* Position in the mmsys mboxes list; the DT entry supplies thread 22. */
+ #define MTK_CRTC_STREAM_MBOX_BASE	2
+ 
+-/* GCE event raised at the DSI frame start (mt6877-gce.h).  Waiting
+- * for the frame boundary gives the source the whole first frame to
+- * fill the FIFO, exactly like the vendor start order.
+- */
+-#define MT6877_GCE_EVENT_DSI0_SOF	398
+-
+ /*
+  * struct mtk_crtc - MediaTek specific crtc structure.
+  * @base: crtc object.
+@@ -429,8 +423,11 @@ static int mtk_crtc_stream_gce_start(struct mtk_crtc *mtk_crtc)
+ 		return -EBUSY;
+ 
+ 	pkt->cmd_buf_size = 0;
+-	cmdq_pkt_clear_event(pkt, MT6877_GCE_EVENT_DSI0_SOF);
+-	ret = cmdq_pkt_wfe(pkt, MT6877_GCE_EVENT_DSI0_SOF, false);
++	/* The DSI arms the token just before its DSI_START; the RDMA
++	 * prefetch completes before the first frame is transmitted.
++	 */
++	cmdq_pkt_clear_event(pkt, MTK_GCE_STREAM_TOKEN);
++	ret = cmdq_pkt_wfe(pkt, MTK_GCE_STREAM_TOKEN, true);
+ 	if (ret)
+ 		return ret;
+ 
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_drv.h b/drivers/gpu/drm/mediatek/mtk_disp_drv.h
+index 1419c45fa..18598e39d 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_drv.h
++++ b/drivers/gpu/drm/mediatek/mtk_disp_drv.h
+@@ -49,6 +49,9 @@ unsigned int mtk_dpi_encoder_index(struct device *dev);
+ 
+ void mtk_dsi_ddp_start(struct device *dev);
+ void mtk_dsi_video_stop(struct device *dev);
++
++/* GCE sync token (USER_0) used to release the RDMA prefetch. */
++#define MTK_GCE_STREAM_TOKEN		601
+ void mtk_dsi_ddp_stop(struct device *dev);
+ unsigned int mtk_dsi_encoder_index(struct device *dev);
+ 
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index 700a281ca..d57dea72c 100644
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -9,6 +9,7 @@
+ #include <linux/iopoll.h>
+ #include <linux/irq.h>
+ #include <linux/of.h>
++#include <linux/of_address.h>
+ #include <linux/of_platform.h>
+ #include <linux/phy/phy.h>
+ #include <linux/platform_device.h>
+@@ -225,6 +226,7 @@ struct mtk_dsi {
+ 	unsigned long mode_flags;
+ 	enum mipi_dsi_pixel_format format;
+ 	unsigned int lanes;
++	void __iomem *gce_regs;
+ 	struct videomode vm;
+ 	unsigned int vrefresh;
+ 	struct mtk_phy_timing phy_timing;
+@@ -974,6 +976,8 @@ static void mtk_dsi_set_fps(struct mtk_dsi *dsi)
+ 		dev_warn(dsi->dev, "failed to set panel fps: %d\n", ret);
+ }
+ 
++static void mtk_dsi_gce_arm_stream(struct mtk_dsi *dsi);
++
+ static void mtk_dsi_bridge_atomic_enable(struct drm_bridge *bridge,
+ 					 struct drm_atomic_commit *state)
+ {
+@@ -989,6 +993,7 @@ static void mtk_dsi_bridge_atomic_enable(struct drm_bridge *bridge,
+ 	 * 0x2F refresh switch is sent through the VM command channel,
+ 	 * which is triggered by VFP, so start the video stream first.
+ 	 */
++	mtk_dsi_gce_arm_stream(dsi);
+ 	mtk_output_dsi_enable(dsi);
+ 	mtk_dsi_set_fps(dsi);
+ }
+@@ -1083,6 +1088,16 @@ void mtk_dsi_video_stop(struct device *dev)
+ 	mtk_dsi_stop(dsi);
+ }
+ 
++/* Arm the GCE token that releases the RDMA prefetch just before the
++ * video stream starts, so the first frame is never empty.
++ */
++static void mtk_dsi_gce_arm_stream(struct mtk_dsi *dsi)
++{
++	if (dsi->gce_regs)
++		writel(BIT(16) | MTK_GCE_STREAM_TOKEN,
++		       dsi->gce_regs + 0x68 /* SYNC_TOKEN_UPDATE */);
++}
++
+ void mtk_dsi_ddp_stop(struct device *dev)
+ {
+ 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+@@ -1412,6 +1427,15 @@ static int mtk_dsi_probe(struct platform_device *pdev)
+ 		return dev_err_probe(dev, PTR_ERR(dsi->hs_clk), "Failed to get hs clock\n");
+ 
+ 	dsi->regs = devm_platform_ioremap_resource(pdev, 0);
++	if (!IS_ERR(dsi->regs)) {
++		struct device_node *gce;
++
++		gce = of_parse_phandle(dev->of_node, "mediatek,gce", 0);
++		if (gce) {
++			dsi->gce_regs = of_iomap(gce, 0);
++			of_node_put(gce);
++		}
++	}
+ 	if (IS_ERR(dsi->regs))
+ 		return dev_err_probe(dev, PTR_ERR(dsi->regs), "Failed to ioremap memory\n");
+ 
+-- 
+2.53.0
+

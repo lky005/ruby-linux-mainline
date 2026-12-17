@@ -1,0 +1,45 @@
+From 09714bcaa5b1ead96d7bf82fccedf6b578c2e182 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 01:33:44 +0800
+Subject: [PATCH 09/10] arm64: dts: mediatek: ruby: keep LVTS disabled until
+ tscpu raw format is understood
+
+Enabling the mainline lvts probe on this SoC boot-looped: the thermal
+block is left in software reset (needs the vendor soft-reset release),
+hardware protection defaults to enabled with zero thresholds, and a
+dead block reports raw==0 which evaluates to ~280C, triggering the
+stage-3 protection AP reset. Userspace bring-up proved the reset
+release (RST0/RST4) and protection-disable (PROTCTL) are required, and
+that RCK/device access works afterwards, but the tscpu measurement
+values (~0xAFB) do not match the mainline raw scale (expected ~0x38xx)
+yet. Keep the node disabled; scaffolding (efuse cell, zones, driver,
+bindings) stays for the next round.
+---
+ arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index e175d092a..70cc9a827 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -234,8 +234,16 @@ lvts_calib: lvts-calib@1c0 {
+ 	};
+ };
+ 
++/*
++ * Keep LVTS disabled until the tscpu measurement format is understood:
++ * with the mainline sequence the block needs a thermal soft-reset release
++ * and the hardware protection disabled (PROTCTL), otherwise raw==0 is
++ * interpreted as ~280C and stage-3 protection resets the SoC during boot
++ * (see docs/en/safety.md). Probe scaffolding kept for the
++ * next round.
++ */
+ &lvts_ap {
+-	status = "okay";
++	status = "disabled";
+ };
+ 
+ / {
+-- 
+2.53.0
+

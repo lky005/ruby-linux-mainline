@@ -1,0 +1,14 @@
+[Unit]
+Description=ruby: set WiFi regulatory domain to CN after WLAN is ready
+After=NetworkManager.service ruby-nvram-import.service
+Wants=NetworkManager.service
+ConditionPathExists=/usr/sbin/iw
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ruby-regdom-cn.sh
+RemainAfterExit=yes
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

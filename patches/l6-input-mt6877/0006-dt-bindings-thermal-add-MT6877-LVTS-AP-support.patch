@@ -1,0 +1,68 @@
+From 20c0862d86992dfa551776a60f0fd29ac9062dea Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 01:11:52 +0800
+Subject: [PATCH 06/10] dt-bindings: thermal: add MT6877 LVTS AP support
+
+Add the MT6877 AP LVTS sensor IDs and document the SoC as a
+single-nvmem-cell LVTS user. The efuse compatible is documented as
+MT6877 falling back to the generic 'mediatek,efuse' window reader.
+---
+ .../devicetree/bindings/nvmem/mediatek,efuse.yaml      |  1 +
+ .../bindings/thermal/mediatek,lvts-thermal.yaml        |  2 ++
+ include/dt-bindings/thermal/mediatek,lvts-thermal.h    | 10 ++++++++++
+ 3 files changed, 13 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/nvmem/mediatek,efuse.yaml b/Documentation/devicetree/bindings/nvmem/mediatek,efuse.yaml
+index f9323b3ec..21d873758 100644
+--- a/Documentation/devicetree/bindings/nvmem/mediatek,efuse.yaml
++++ b/Documentation/devicetree/bindings/nvmem/mediatek,efuse.yaml
+@@ -44,6 +44,7 @@ properties:
+ 
+       - items:
+           - enum:
++              - mediatek,mt6877-efuse
+               - mediatek,mt7622-efuse
+               - mediatek,mt7623-efuse
+               - mediatek,mt7981-efuse
+diff --git a/Documentation/devicetree/bindings/thermal/mediatek,lvts-thermal.yaml b/Documentation/devicetree/bindings/thermal/mediatek,lvts-thermal.yaml
+index 29f431fcd..2e97afdc7 100644
+--- a/Documentation/devicetree/bindings/thermal/mediatek,lvts-thermal.yaml
++++ b/Documentation/devicetree/bindings/thermal/mediatek,lvts-thermal.yaml
+@@ -23,6 +23,7 @@ properties:
+       - mediatek,mt8186-lvts
+       - mediatek,mt8188-lvts-ap
+       - mediatek,mt8188-lvts-mcu
++      - mediatek,mt6877-lvts-ap
+       - mediatek,mt8192-lvts-ap
+       - mediatek,mt8192-lvts-mcu
+       - mediatek,mt8195-lvts-ap
+@@ -66,6 +67,7 @@ allOf:
+         compatible:
+           contains:
+             enum:
++              - mediatek,mt6877-lvts-ap
+               - mediatek,mt8188-lvts-ap
+               - mediatek,mt8188-lvts-mcu
+               - mediatek,mt8192-lvts-ap
+diff --git a/include/dt-bindings/thermal/mediatek,lvts-thermal.h b/include/dt-bindings/thermal/mediatek,lvts-thermal.h
+index 350f98178..8d449aa79 100644
+--- a/include/dt-bindings/thermal/mediatek,lvts-thermal.h
++++ b/include/dt-bindings/thermal/mediatek,lvts-thermal.h
+@@ -109,4 +109,14 @@
+ #define MT8196_AP_BOT2                  6
+ #define MT8196_AP_BOT3                  7
+ 
++#define MT6877_AP_GPU0		8
++#define MT6877_AP_GPU1		9
++#define MT6877_AP_VP0		10
++#define MT6877_AP_VP1		11
++#define MT6877_AP_VPU0		12
++#define MT6877_AP_VPU1		13
++#define MT6877_AP_MD0		14
++#define MT6877_AP_MD1		15
++#define MT6877_AP_MD2		16
++
+ #endif /* __MEDIATEK_LVTS_DT_H */
+-- 
+2.53.0
+

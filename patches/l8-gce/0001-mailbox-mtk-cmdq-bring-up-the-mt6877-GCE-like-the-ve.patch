@@ -1,0 +1,334 @@
+From cb6363d3ff30c7b46a5ab72e868e65cbb0cd5596 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 17:46:53 +0800
+Subject: [PATCH] mailbox: mtk-cmdq: bring up the mt6877 GCE like the vendor
+ driver
+
+The mainline driver treats the GCE as cold hardware.  On this board LK
+leaves its vendor cmdq display trigger loops armed, and the vendor init
+contract is missing: restore the DT default_tokens after the clear
+pass, enable the TPR arbitration and program the per-thread INST_CYCLES,
+hold the GCE clocks while the IRQ handler reads its registers,
+re-initialise the event space on runtime resume, and run a vendor-style
+init packet on thread 0 (with a core hard reset fallback).  Chips
+without default_tokens in DT are unaffected.
+
+Also fix the mt6877 gce node: clients supply two mbox cells, so
+#mbox-cells must be 2, otherwise every mbox request fails.
+---
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi |   3 +-
+ drivers/mailbox/mtk-cmdq-mailbox.c       | 187 ++++++++++++++++++++++-
+ 2 files changed, 185 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index d3d902a96..c06ae74bc 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -197,9 +197,10 @@ gce: mailbox@10228000 {
+ 			reg = <0 0x10228000 0 0x4000>;
+ 			interrupts = <GIC_SPI 247 IRQ_TYPE_LEVEL_HIGH>,
+ 				     <GIC_SPI 248 IRQ_TYPE_LEVEL_HIGH>;
+-			#mbox-cells = <3>;
++			#mbox-cells = <2>;
+ 			#gce-event-cells = <1>;
+ 			#gce-subsys-cells = <2>;
++			default_tokens = /bits/ 16 <700 701 702 703 704 710 711>;
+ 			clocks = <&infracfg_ao CLK_IFRAO_GCE>,
+ 				 <&infracfg_ao CLK_IFRAO_GCE_26M>;
+ 			clock-names = "gce", "gce-timer";
+diff --git a/drivers/mailbox/mtk-cmdq-mailbox.c b/drivers/mailbox/mtk-cmdq-mailbox.c
+index cfc2ad31a..a202013e1 100644
+--- a/drivers/mailbox/mtk-cmdq-mailbox.c
++++ b/drivers/mailbox/mtk-cmdq-mailbox.c
+@@ -25,6 +25,9 @@
+ #define CMDQ_NUM_CMD(t)			(t->cmd_buf_size / CMDQ_INST_SIZE)
+ 
+ #define CMDQ_CURR_IRQ_STATUS		0x10
++#define CMDQ_CORE_REST			0x00
++#define CMDQ_SYNC_TOKEN_ID		0x60
++#define CMDQ_SYNC_TOKEN_VAL		0x64
+ #define CMDQ_SYNC_TOKEN_UPDATE		0x68
+ #define CMDQ_THR_SLOT_CYCLES		0x30
+ #define CMDQ_THR_BASE			0x100
+@@ -39,11 +42,15 @@
+ #define CMDQ_THR_END_ADDR		0x24
+ #define CMDQ_THR_WAIT_TOKEN		0x30
+ #define CMDQ_THR_PRIORITY		0x40
++#define CMDQ_THR_INST_CYCLES		0x50
+ 
+ #define GCE_GCTL_VALUE			0x48
+ #define GCE_CTRL_BY_SW				GENMASK(2, 0)
+ #define GCE_DDR_EN				GENMASK(18, 16)
+ 
++#define CMDQ_TPR_MASK			0xd0
++#define CMDQ_TPR_EN			BIT(31)
++
+ #define GCE_VM_ID_MAP(n)		(0x5018 + (n) / 10 * 4)
+ #define GCE_VM_ID_MAP_THR_FLD_SHIFT(n)		((n) % 10 * 3)
+ #define GCE_VM_ID_MAP_HOST_VM			GENMASK(2, 0)
+@@ -52,12 +59,14 @@
+ #define GCE_VM_CPR_GSIZE_MAX			GENMASK(3, 0)
+ 
+ #define CMDQ_THR_ACTIVE_SLOT_CYCLES	0x3200
++#define CMDQ_INST_CYCLE_TIMEOUT		0x0
+ #define CMDQ_THR_ENABLED		0x1
+ #define CMDQ_THR_DISABLED		0x0
+ #define CMDQ_THR_SUSPEND		0x1
+ #define CMDQ_THR_RESUME			0x0
+ #define CMDQ_THR_STATUS_SUSPENDED	BIT(1)
+ #define CMDQ_THR_DO_WARM_RESET		BIT(0)
++#define CMDQ_THR_DO_HARD_RESET		BIT(16)
+ #define CMDQ_THR_IRQ_DONE		0x1
+ #define CMDQ_THR_IRQ_ERROR		0x12
+ #define CMDQ_THR_IRQ_EN			(CMDQ_THR_IRQ_ERROR | CMDQ_THR_IRQ_DONE)
+@@ -89,6 +98,10 @@ struct cmdq {
+ 	const struct gce_plat	*pdata;
+ 	struct cmdq_thread	*thread;
+ 	struct clk_bulk_data	*clocks;
++	void			*init_cmds_base;
++	dma_addr_t		init_cmds_pa;
++	u16			*tokens;
++	u32			token_cnt;
+ 	bool			suspended;
+ };
+ 
+@@ -208,18 +221,168 @@ static void cmdq_thread_resume(struct cmdq_thread *thread)
+ 	writel(CMDQ_THR_RESUME, thread->base + CMDQ_THR_SUSPEND_TASK);
+ }
+ 
+-static void cmdq_init(struct cmdq *cmdq)
++static void cmdq_config_default_tokens(struct device *dev,
++				       struct cmdq *cmdq)
++{
++	int count, ret;
++
++	count = of_property_count_u16_elems(dev->of_node, "default_tokens");
++	if (count <= 0)
++		return;
++
++	cmdq->tokens = devm_kcalloc(dev, count, sizeof(*cmdq->tokens),
++				    GFP_KERNEL);
++	if (!cmdq->tokens)
++		return;
++
++	ret = of_property_read_u16_array(dev->of_node, "default_tokens",
++					 cmdq->tokens, count);
++	if (ret < 0) {
++		dev_warn(dev, "failed to read default_tokens: %d\n", ret);
++		return;
++	}
++
++	cmdq->token_cnt = count;
++}
++
++static int cmdq_thread_reset(struct cmdq *cmdq,
++			     struct cmdq_thread *thread);
++
++static void cmdq_dump_gce_state(struct cmdq *cmdq, const char *tag)
++{
++	static const int idxs[] = { 0, 1, 2, 3, 22 };
++	static const u16 tok_ids[] = { 410, 700, 704, 710, 711 };
++	struct device *dev = cmdq->mbox.dev;
++	int i, v;
++
++	dev_info(dev, "GCE[%s] gctl=%08x tpr=%08x irq=%08x\n", tag,
++		 readl(cmdq->base + GCE_GCTL_VALUE),
++		 readl(cmdq->base + CMDQ_TPR_MASK),
++		 readl(cmdq->base + CMDQ_CURR_IRQ_STATUS));
++	for (i = 0; i < ARRAY_SIZE(idxs); i++) {
++		struct cmdq_thread *thread = &cmdq->thread[idxs[i]];
++
++		dev_info(dev, "GCE[%s] thr%d en=%x pc=%08x wait=%08x\n",
++			 tag, idxs[i],
++			 readl(thread->base + CMDQ_THR_ENABLE_TASK),
++			 readl(thread->base + CMDQ_THR_CURR_ADDR),
++			 readl(thread->base + CMDQ_THR_WAIT_TOKEN));
++	}
++	for (i = 0; i < ARRAY_SIZE(tok_ids); i++) {
++		writel(tok_ids[i], cmdq->base + CMDQ_SYNC_TOKEN_ID);
++		v = readl(cmdq->base + CMDQ_SYNC_TOKEN_VAL);
++		dev_info(dev, "GCE[%s] tok%d=%08x\n", tag, tok_ids[i], v);
++	}
++}
++
++static void cmdq_clear_events(struct cmdq *cmdq)
++{
++	int i;
++
++	for (i = 0; i <= CMDQ_MAX_EVENT; i++)
++		writel(i, cmdq->base + CMDQ_SYNC_TOKEN_UPDATE);
++	for (i = 0; i < cmdq->token_cnt; i++)
++		writel(cmdq->tokens[i] | BIT(16),
++		       cmdq->base + CMDQ_SYNC_TOKEN_UPDATE);
++}
++
++/* Reset the AP display/test threads; LK may leave its trigger loops
++ * armed on them.  The secure thread range (8-21) is left untouched.
++ */
++static void cmdq_cleanup_threads(struct cmdq *cmdq)
++{
++	int i;
++
++	for (i = 0; i < cmdq->pdata->thread_nr; i++) {
++		if (i > 7 && i != 22 && i != 23)
++			continue;
++		writel(CMDQ_THR_DISABLED,
++		       cmdq->thread[i].base + CMDQ_THR_ENABLE_TASK);
++		cmdq_thread_reset(cmdq, &cmdq->thread[i]);
++	}
++}
++
++static void cmdq_config_init_buf(struct device *dev, struct cmdq *cmdq)
+ {
++	u32 *va;
+ 	int i;
+ 
++	cmdq->init_cmds_base = dmam_alloc_coherent(dev,
++						   CMDQ_MAX_EVENT * CMDQ_INST_SIZE,
++						   &cmdq->init_cmds_pa,
++						   GFP_KERNEL);
++	if (!cmdq->init_cmds_base) {
++		dev_dbg(dev, "no GCE init command buffer\n");
++		return;
++	}
++
++	va = cmdq->init_cmds_base;
++	for (i = 0; i < CMDQ_MAX_EVENT; i++) {
++		va[i * 2] = 0x80000000;
++		va[i * 2 + 1] = 0x20000000 | i;
++	}
++	/* some tokens default to 1, configured in dts */
++	for (i = 0; i < cmdq->token_cnt; i++)
++		va[cmdq->tokens[i] * 2] = 0x80010000;
++}
++
++static void cmdq_run_init_cmds(struct cmdq *cmdq)
++{
++	struct device *dev = cmdq->mbox.dev;
++	struct cmdq_thread *thread = &cmdq->thread[0];
++	dma_addr_t pc, end;
++	u32 pc_gce, end_gce, status;
++
++	if (!cmdq->init_cmds_base)
++		return;
++
++	pc = cmdq->init_cmds_pa;
++	end = pc + CMDQ_MAX_EVENT * CMDQ_INST_SIZE;
++	end_gce = cmdq_convert_gce_addr(end, cmdq->pdata);
++
++	cmdq_thread_reset(cmdq, thread);
++	writel(cmdq_convert_gce_addr(pc, cmdq->pdata),
++	       thread->base + CMDQ_THR_CURR_ADDR);
++	writel(end_gce, thread->base + CMDQ_THR_END_ADDR);
++	writel(CMDQ_THR_ENABLED, thread->base + CMDQ_THR_ENABLE_TASK);
++
++	if (readl_poll_timeout_atomic(thread->base + CMDQ_THR_CURR_ADDR,
++				      pc_gce, pc_gce == end_gce, 0, 1000)) {
++		dev_warn(dev, "GCE init cmds timeout pc=%08x end=%08x\n",
++			 pc_gce, end_gce);
++		writel(CMDQ_THR_SUSPEND,
++		       thread->base + CMDQ_THR_SUSPEND_TASK);
++		readl_poll_timeout_atomic(thread->base + CMDQ_THR_CURR_STATUS,
++					  status,
++					  status & CMDQ_THR_STATUS_SUSPENDED,
++					  0, 1000);
++		/* vendor fallback: hard-reset the engine, clear again by CPU */
++		writel(CMDQ_THR_DO_HARD_RESET, cmdq->base + CMDQ_CORE_REST);
++		writel(0, cmdq->base + CMDQ_CORE_REST);
++		cmdq_thread_reset(cmdq, thread);
++		cmdq_clear_events(cmdq);
++	}
++	writel(CMDQ_THR_DISABLED, thread->base + CMDQ_THR_ENABLE_TASK);
++}
++
++static void cmdq_init(struct cmdq *cmdq)
++{
+ 	WARN_ON(clk_bulk_enable(cmdq->pdata->gce_num, cmdq->clocks));
+ 
+ 	cmdq_vm_init(cmdq);
+ 	cmdq_gctl_value_toggle(cmdq, true);
++	writel(CMDQ_TPR_EN, cmdq->base + CMDQ_TPR_MASK);
+ 
++	cmdq_dump_gce_state(cmdq, "lk");
++
++	cmdq_cleanup_threads(cmdq);
+ 	writel(CMDQ_THR_ACTIVE_SLOT_CYCLES, cmdq->base + CMDQ_THR_SLOT_CYCLES);
+-	for (i = 0; i <= CMDQ_MAX_EVENT; i++)
+-		writel(i, cmdq->base + CMDQ_SYNC_TOKEN_UPDATE);
++	cmdq_clear_events(cmdq);
++	cmdq_dump_gce_state(cmdq, "clean");
++
++	cmdq_run_init_cmds(cmdq);
++	cmdq_dump_gce_state(cmdq, "post");
++
+ 	clk_bulk_disable(cmdq->pdata->gce_num, cmdq->clocks);
+ }
+ 
+@@ -362,19 +525,28 @@ static irqreturn_t cmdq_irq_handler(int irq, void *dev)
+ 	unsigned long irq_status, flags = 0L;
+ 	int bit;
+ 
++	/* The GCE registers are unreadable while its clocks are gated. */
++	if (clk_bulk_enable(cmdq->pdata->gce_num, cmdq->clocks))
++		return IRQ_NONE;
++
+ 	irq_status = readl(cmdq->base + CMDQ_CURR_IRQ_STATUS) & cmdq->irq_mask;
+-	if (!(irq_status ^ cmdq->irq_mask))
++	if (!(irq_status ^ cmdq->irq_mask)) {
++		clk_bulk_disable(cmdq->pdata->gce_num, cmdq->clocks);
+ 		return IRQ_NONE;
++	}
+ 
+ 	for_each_clear_bit(bit, &irq_status, cmdq->pdata->thread_nr) {
+ 		struct cmdq_thread *thread = &cmdq->thread[bit];
+ 
++		if (!thread->chan)
++			continue;
+ 		spin_lock_irqsave(&thread->chan->lock, flags);
+ 		cmdq_thread_irq_handler(cmdq, thread);
+ 		spin_unlock_irqrestore(&thread->chan->lock, flags);
+ 	}
+ 
+ 	pm_runtime_mark_last_busy(cmdq->mbox.dev);
++	clk_bulk_disable(cmdq->pdata->gce_num, cmdq->clocks);
+ 
+ 	return IRQ_HANDLED;
+ }
+@@ -389,6 +561,8 @@ static int cmdq_runtime_resume(struct device *dev)
+ 		return ret;
+ 
+ 	cmdq_gctl_value_toggle(cmdq, true);
++	writel(CMDQ_TPR_EN, cmdq->base + CMDQ_TPR_MASK);
++	cmdq_clear_events(cmdq);
+ 	return 0;
+ }
+ 
+@@ -396,6 +570,7 @@ static int cmdq_runtime_suspend(struct device *dev)
+ {
+ 	struct cmdq *cmdq = dev_get_drvdata(dev);
+ 
++	writel(0, cmdq->base + CMDQ_TPR_MASK);
+ 	cmdq_gctl_value_toggle(cmdq, false);
+ 	clk_bulk_disable(cmdq->pdata->gce_num, cmdq->clocks);
+ 	return 0;
+@@ -480,6 +655,8 @@ static int cmdq_mbox_send_data(struct mbox_chan *chan, void *data)
+ 		gce_addr = cmdq_convert_gce_addr(task->pa_base + pkt->cmd_buf_size, cmdq->pdata);
+ 		writel(gce_addr, thread->base + CMDQ_THR_END_ADDR);
+ 
++		writel(CMDQ_INST_CYCLE_TIMEOUT,
++		       thread->base + CMDQ_THR_INST_CYCLES);
+ 		writel(thread->priority, thread->base + CMDQ_THR_PRIORITY);
+ 		writel(CMDQ_THR_IRQ_EN, thread->base + CMDQ_THR_IRQ_ENABLE);
+ 		writel(CMDQ_THR_ENABLED, thread->base + CMDQ_THR_ENABLE_TASK);
+@@ -753,6 +930,8 @@ static int cmdq_probe(struct platform_device *pdev)
+ 
+ 	WARN_ON(clk_bulk_prepare(cmdq->pdata->gce_num, cmdq->clocks));
+ 
++	cmdq_config_default_tokens(dev, cmdq);
++	cmdq_config_init_buf(dev, cmdq);
+ 	cmdq_init(cmdq);
+ 
+ 	err = devm_request_irq(dev, cmdq->irq, cmdq_irq_handler, IRQF_SHARED,
+-- 
+2.53.0
+

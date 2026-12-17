@@ -1,0 +1,9 @@
+drivers/regulator/
+drivers/power/supply/
+drivers/mfd/
+drivers/soc/mediatek/mtk-pmic-wrap.c
+drivers/clk/mediatek/clk-mt*-apmixedsys.c
+drivers/thermal/
+drivers/devfreq/
+drivers/opp/
+drivers/iio/adc/

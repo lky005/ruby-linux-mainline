@@ -1,0 +1,2 @@
+# ruby: map the DSI touch panel to the built-in output for Wayland compositors.
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHSCREEN}=="1", ENV{WL_OUTPUT}="DSI-1"

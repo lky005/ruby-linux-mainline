@@ -1,0 +1,59 @@
+From f98c8789bfdbbe77913fea08cf3d4e792a83cde1 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 11:27:26 +0800
+Subject: [PATCH] clk: mediatek: mt6877-mfgcfg: cache gate enable state
+
+The mfgcfg gate's is_enabled() reads MFGCFG_STA directly.  That block
+aborts bus accesses while the MFG power domains are off, so reading
+clk_summary (or any is_enabled() caller) after the GPU runtime-suspends
+raises a synchronous external abort.  The resulting oops can kill the
+reader while it holds clk_prepare_lock, leaving the clock framework
+mutex permanently locked and wedging every later clk operation,
+including display power-off, UFS runtime resume and touch SPI.
+
+Track the gate state in software: enable() and disable() update it and
+is_enabled() returns the cached value.
+---
+ drivers/clk/mediatek/clk-mt6877-mfgcfg.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/mediatek/clk-mt6877-mfgcfg.c b/drivers/clk/mediatek/clk-mt6877-mfgcfg.c
+index 0ce52f866..1e354a936 100644
+--- a/drivers/clk/mediatek/clk-mt6877-mfgcfg.c
++++ b/drivers/clk/mediatek/clk-mt6877-mfgcfg.c
+@@ -27,6 +27,7 @@
+ struct mfgcfg_clock {
+ 	struct clk_hw hw;
+ 	void __iomem *base;
++	bool enabled;
+ };
+ 
+ static const char * const mfgcfg_parents[] = { "mfg_internal2_ck" };
+@@ -67,6 +68,7 @@ static int mfgcfg_clk_enable(struct clk_hw *hw)
+ 	struct mfgcfg_clock *mfg = container_of(hw, struct mfgcfg_clock, hw);
+ 
+ 	writel(BIT(MFGCFG_BG3D_BIT), mfg->base + MFGCFG_CLR);
++	mfg->enabled = true;
+ 	return 0;
+ }
+ 
+@@ -75,13 +77,15 @@ static void mfgcfg_clk_disable(struct clk_hw *hw)
+ 	struct mfgcfg_clock *mfg = container_of(hw, struct mfgcfg_clock, hw);
+ 
+ 	writel(BIT(MFGCFG_BG3D_BIT), mfg->base + MFGCFG_SET);
++	mfg->enabled = false;
+ }
+ 
+ static int mfgcfg_clk_is_enabled(struct clk_hw *hw)
+ {
+ 	struct mfgcfg_clock *mfg = container_of(hw, struct mfgcfg_clock, hw);
+ 
+-	return !(readl(mfg->base + MFGCFG_STA) & BIT(MFGCFG_BG3D_BIT));
++	/* The block aborts bus accesses while the MFG power domains are off. */
++	return mfg->enabled;
+ }
+ 
+ static const struct clk_ops mfgcfg_clk_ops = {
+-- 
+2.53.0
+

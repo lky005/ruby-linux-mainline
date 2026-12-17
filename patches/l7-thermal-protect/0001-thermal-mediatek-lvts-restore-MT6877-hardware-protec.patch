@@ -1,0 +1,178 @@
+From 28c5eead891c1900687ca9f9f516f5ceb6b4ade8 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 07:08:05 +0800
+Subject: [PATCH] thermal: mediatek: lvts: restore MT6877 hardware protection
+ at 117C
+
+The protection masks were disabled during the initial bring-up because
+the bootloader leaves the stage thresholds at zero: enabling the sensors
+then evaluated raw 0 as ~280C and the stage-3 protection reset the SoC.
+
+Now that the tscpu measurement path is calibrated and valid, restore the
+vendor configuration: after the first valid measurements, program the
+stage-3 threshold with the vendor trip point (117000 mC, the tscpu
+trip_temp[0] hardware protection point), select the max-of-4-sensors
+protection strategy and clear the disable masks, mirroring the vendor
+lvts_config_all_tc_hw_protect() / lvts_enable_all_hw_protect() pair.
+
+Safety-Review: restores the vendor 117C stage-3 reset threshold and
+clears the protection masks only after valid temperature samples; no
+voltage, PMIC, efuse or trip-table changes.
+---
+ drivers/thermal/mediatek/lvts_thermal.c | 98 +++++++++++++++++++++++++
+ 1 file changed, 98 insertions(+)
+
+diff --git a/drivers/thermal/mediatek/lvts_thermal.c b/drivers/thermal/mediatek/lvts_thermal.c
+index 0147c7846..8f5461dee 100644
+--- a/drivers/thermal/mediatek/lvts_thermal.c
++++ b/drivers/thermal/mediatek/lvts_thermal.c
+@@ -17,6 +17,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/reset.h>
+ #include <linux/thermal.h>
++#include <linux/workqueue.h>
+ #include <dt-bindings/thermal/mediatek,lvts-thermal.h>
+ 
+ #include "../thermal_hwmon.h"
+@@ -161,6 +162,7 @@ struct lvts_data {
+ 	int gt_calib_bit_offset;
+ 	unsigned int def_calibration;
+ 	u16 msr_offset;
++	int hw_protect_temp;
+ 	unsigned char disable_hw_protect:1;
+ 	unsigned char manual_temp:1;
+ };
+@@ -192,6 +194,9 @@ struct lvts_domain {
+ 	struct reset_control *reset_mcu;
+ 	struct clk *clk;
+ 	int num_lvts_ctrl;
++	struct device *dev;
++	struct delayed_work hw_protect_work;
++	int hw_protect_retries;
+ 	void __iomem *base;
+ 	size_t calib_len;
+ 	u8 *calib;
+@@ -1538,6 +1543,87 @@ static int lvts_domain_init(struct device *dev, struct lvts_domain *lvts_td,
+ 	return lvts_debugfs_init(dev, lvts_td);
+ }
+ 
++#define LVTS_HW_PROTECT_DELAY_MS	500
++#define LVTS_HW_PROTECT_RETRIES		20
++
++static int lvts_read_sensor_raw(struct lvts_ctrl *lvts_ctrl, int sid, u32 *raw)
++{
++	static const u32 imm_bits[] = { BIT(4), BIT(5), BIT(6), BIT(9) };
++	void __iomem *msr = lvts_ctrl->sensors[sid].msr;
++	u32 value;
++	int rc;
++
++	writel(0, LVTS_MSRCTL1(lvts_ctrl->base));
++	lvts_dev_write(lvts_ctrl, 0x0D, 0x10 | sid);
++	writel(imm_bits[sid], LVTS_MSRCTL1(lvts_ctrl->base));
++
++	rc = readl_poll_timeout(msr, value, value & BIT(16),
++				LVTS_MSR_READ_WAIT_US, LVTS_MSR_READ_TIMEOUT_US);
++	if (rc)
++		return rc;
++
++	*raw = value;
++	return 0;
++}
++
++static void lvts_ctrl_enable_hw_protect(struct lvts_ctrl *lvts_ctrl, int temp)
++{
++	u32 raw = lvts_temp_to_raw(temp, lvts_ctrl->lvts_data);
++	u32 value;
++
++	/*
++	 * Program the stage-3 (reset) threshold first, select "max of 4
++	 * sensors" for the protection comparison, then clear the disable
++	 * masks (vendor lvts_enable_all_hw_protect(); stage-1/2 thresholds
++	 * keep their reset value of 0 as in the vendor configuration).
++	 */
++	writel(raw, LVTS_PROTTC(lvts_ctrl->base));
++	value = readl(LVTS_PROTCTL(lvts_ctrl->base)) & ~(0xFU << 16);
++	writel(value | (0x1U << 16), LVTS_PROTCTL(lvts_ctrl->base));
++	writel(readl(LVTS_PROTCTL(lvts_ctrl->base)) & ~0xFFFFU,
++	       LVTS_PROTCTL(lvts_ctrl->base));
++}
++
++static void lvts_hw_protect_work(struct work_struct *work)
++{
++	struct lvts_domain *lvts_td = container_of(to_delayed_work(work),
++						   struct lvts_domain,
++						   hw_protect_work);
++	const struct lvts_data *lvts_data = lvts_td->lvts_ctrl[0].lvts_data;
++	int i;
++
++	for (i = 0; i < lvts_td->num_lvts_ctrl; i++) {
++		struct lvts_ctrl *lvts_ctrl = &lvts_td->lvts_ctrl[i];
++		int sid = __ffs(lvts_ctrl->valid_sensor_mask);
++		int temp;
++		u32 raw;
++
++		if (lvts_read_sensor_raw(lvts_ctrl, sid, &raw))
++			goto retry;
++
++		temp = lvts_raw_to_temp(raw, lvts_ctrl->lvts_data);
++		if (temp < -40000 || temp > 150000)
++			goto retry;
++	}
++
++	for (i = 0; i < lvts_td->num_lvts_ctrl; i++)
++		lvts_ctrl_enable_hw_protect(&lvts_td->lvts_ctrl[i],
++					    lvts_data->hw_protect_temp);
++
++	dev_info(lvts_td->dev,
++		 "hardware thermal protection enabled at %d mC\n",
++		 lvts_data->hw_protect_temp);
++	return;
++
++retry:
++	if (++lvts_td->hw_protect_retries <= LVTS_HW_PROTECT_RETRIES)
++		schedule_delayed_work(&lvts_td->hw_protect_work,
++				      msecs_to_jiffies(LVTS_HW_PROTECT_DELAY_MS));
++	else
++		dev_warn(lvts_td->dev,
++			 "temperatures still invalid, hardware protection stays disabled\n");
++}
++
+ static int lvts_probe(struct platform_device *pdev)
+ {
+ 	const struct lvts_data *lvts_data;
+@@ -1609,6 +1695,14 @@ static int lvts_probe(struct platform_device *pdev)
+ 
+ 	platform_set_drvdata(pdev, lvts_td);
+ 
++	if (lvts_data->hw_protect_temp) {
++		lvts_td->dev = dev;
++		INIT_DELAYED_WORK(&lvts_td->hw_protect_work,
++				  lvts_hw_protect_work);
++		schedule_delayed_work(&lvts_td->hw_protect_work,
++				      msecs_to_jiffies(2000));
++	}
++
+ 	return 0;
+ }
+ 
+@@ -1619,6 +1713,9 @@ static void lvts_remove(struct platform_device *pdev)
+ 
+ 	lvts_td = platform_get_drvdata(pdev);
+ 
++	if (lvts_td->lvts_ctrl[0].lvts_data->hw_protect_temp)
++		cancel_delayed_work_sync(&lvts_td->hw_protect_work);
++
+ 	for (i = 0; i < lvts_td->num_lvts_ctrl; i++)
+ 		lvts_ctrl_set_enable(&lvts_td->lvts_ctrl[i], false);
+ }
+@@ -2322,6 +2419,7 @@ static const struct lvts_data mt6877_lvts_ap_data = {
+ 	.gt_calib_bit_offset = 24,
+ 	.def_calibration = 35000,
+ 	.num_cal_offsets = LVTS_NUM_CAL_OFFSETS_MT7988,
++	.hw_protect_temp = 117000,
+ 	.disable_hw_protect = 1,
+ 	.manual_temp = 1,
+ 	.ops = &lvts_platform_ops_mt7988,
+-- 
+2.53.0
+

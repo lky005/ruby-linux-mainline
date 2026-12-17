@@ -1,0 +1,690 @@
+From 135e7825d293e9ff3c4d68ae217bae37ea62ba1b Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 19:38:56 +0800
+Subject: [PATCH 2/4] soc: mediatek: add MT6877 GPU EEM voltage calibration
+ driver
+
+Port the vendor EEMGPU INIT02 flow: read bootloader devinfo from /chosen, run the EEMG hardware FSM for the GPU low/high banks, compute the per-chip voltage table with vendor temperature and segment rules, and apply it to the GPU OPP table.  Keep the vendor 700mV cold point as the 950MHz floor because the warm 675mV point is not reliable for panfrost runtime-resume reset on this chip.
+
+Safety-Review: docs/en/safety.md
+---
+ drivers/soc/mediatek/Kconfig      |  11 +
+ drivers/soc/mediatek/Makefile     |   1 +
+ drivers/soc/mediatek/mtk-eemgpu.c | 636 ++++++++++++++++++++++++++++++
+ 3 files changed, 648 insertions(+)
+ create mode 100644 drivers/soc/mediatek/mtk-eemgpu.c
+
+diff --git a/drivers/soc/mediatek/Kconfig b/drivers/soc/mediatek/Kconfig
+index ca926ec1d..31ac0a580 100644
+--- a/drivers/soc/mediatek/Kconfig
++++ b/drivers/soc/mediatek/Kconfig
+@@ -117,4 +117,15 @@ config MTK_MCUPM
+ 	  by the bootloader; this driver brings up the mailbox transport and
+ 	  runs the platform init handshake so CPU DVFS clients can talk to it.
+ 
++
++config MTK_EEMGPU
++	tristate "MediaTek MT6877 GPU EEM voltage calibration"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	depends on THERMAL
++	help
++	  Driver for the MediaTek MT6877 GPU EEM (EEMGPU) hardware FSM.
++	  It runs the INIT02 measurement at boot, computes the per-chip GPU
++	  voltage table from the EEM VOP codes and bootloader devinfo data,
++	  and applies the result to the GPU OPP table.
++
+ endmenu
+diff --git a/drivers/soc/mediatek/Makefile b/drivers/soc/mediatek/Makefile
+index f88909f1e..822c44155 100644
+--- a/drivers/soc/mediatek/Makefile
++++ b/drivers/soc/mediatek/Makefile
+@@ -12,3 +12,4 @@ obj-$(CONFIG_MTK_SOCINFO) += mtk-socinfo.o
+ obj-$(CONFIG_MTK_MBOX) += mtk-mbox.o
+ obj-$(CONFIG_MTK_TINYSYS_IPI) += mtk_tinysys_ipi.o
+ obj-$(CONFIG_MTK_MCUPM) += mtk-mcupm.o
++obj-$(CONFIG_MTK_EEMGPU) += mtk-eemgpu.o
+diff --git a/drivers/soc/mediatek/mtk-eemgpu.c b/drivers/soc/mediatek/mtk-eemgpu.c
+new file mode 100644
+index 000000000..976080505
+--- /dev/null
++++ b/drivers/soc/mediatek/mtk-eemgpu.c
+@@ -0,0 +1,636 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * MediaTek MT6877 GPU EEM (EEMGPU) voltage calibration driver.
++ *
++ * Ported from the vendor 4.19 driver
++ * (drivers/misc/mediatek/base/power/eemgpu_v2/mt6877/mtk_eemgpu.c).
++ *
++ * The EEM hardware FSM (at 0x1100b000, shared page with LVTS) measures the
++ * GPU silicon speed at the EEM PT frequency points during INIT02.  The
++ * resulting VOP codes are converted to a per-chip PMIC voltage table, using
++ * the per-chip calibration data passed by the bootloader in /chosen
++ * (atag,devinfo) and the vendor temperature/segment rules.
++ *
++ * The computed voltages are then applied to the GPU OPP table.
++ */
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
++#include <linux/pm_opp.h>
++#include <linux/pm_runtime.h>
++#include <linux/thermal.h>
++#include <linux/types.h>
++
++/* EEMG register offsets relative to 0x1100bc00 (vendor offsets - 0xc00). */
++#define EEMG_DESCHAR		0x00
++#define EEMG_TEMPCHAR		0x04
++#define EEMG_DETCHAR		0x08
++#define EEMG_DCCONFIG		0x10
++#define EEMG_AGECONFIG		0x14
++#define EEMG_FREQPCT30		0x18
++#define EEMG_FREQPCT74		0x1c
++#define EEMG_LIMITVALS		0x20
++#define EEMG_VBOOT		0x24
++#define EEMG_DETWINDOW		0x28
++#define EEMGCONFIG		0x2c
++#define EEMG_RUNCONFIG		0x34
++#define EEMGEN			0x38
++#define EEMG_INIT2VALS		0x3c
++#define EEMG_VOP30		0x48
++#define EEMG_VOP74		0x4c
++#define EEMGINTSTS		0x54
++#define EEMGINTEN		0x5c
++#define EEMG_CHKSHIFT		0x64
++#define EEMG_CTL0		0x88
++#define EEMGCORESEL		0x300
++
++/* EEMG constants (vendor mtk_eemgpu_config.h). */
++#define EEMG_CTL0_GPU		0x00100003
++#define EEMG_VMAX		0x38
++#define EEMG_VMIN		0x14
++#define EEMG_VBOOT_VAL		0x38
++#define EEMG_VCO		0x10
++#define EEMG_DCCONFIG_VAL	0x1
++#define EEMG_AGECONFIG_VAL	0x555555
++#define EEMG_DTHI_VAL		0x01
++#define EEMG_DTLO_VAL		0xfe
++#define EEMG_DETWINDOW_VAL	0xa28
++#define EEMG_DETMAX_VAL		0xffff
++#define EEMG_DVTFIXED_LO	0x01
++#define EEMG_DVTFIXED_HI	0x06
++#define EEMG_CORESEL_INIT2	0x0fff0000
++
++#define EEMG_NUM_PT		16
++#define EEMG_TURN_PT		7
++#define EEMG_PMIC_STEP_UV	6250
++#define EEMG_PMIC_BASE_UV	400000
++#define EEMG_VMIN_CODE		0x14
++#define EEMG_VMAX_CODE		0x38
++#define EEMG_GPU_MAX_FLOOR_UV	700000
++
++#define EEMG_TEMP_EXTRA_LOW	10000
++#define EEMG_TEMP_LOW		25000
++#define EEMG_TEMP_HIGH		85000
++#define EEMG_LOW_TEMP_OFF	4
++#define EEMG_EXTRA_LOW_TEMP_OFF	7
++#define EEMG_HIGH_TEMP_OFF	3
++
++#define EEMG_DEVINFO_BASE_IDX	50
++#define EEMG_DEVINFO_WORDS	15
++#define EEMG_SEGMENT_IDX	183
++
++static const unsigned int eemg_pt_freq_khz[EEMG_NUM_PT] = {
++	950000, 914000, 890000, 835000, 793000, 752000, 711000, 670000,
++	634000, 598000, 563000, 527000, 491000, 456000, 420000, 385000,
++};
++
++/* Vendor g_opp_table_segment_{1,2,3} at the 16 EEM PT points (PMIC codes). */
++static const u8 eemg_seg1[EEMG_NUM_PT] = {
++	61, 58, 56, 52, 49, 46, 43, 40, 38, 36, 34, 32, 30, 28, 26, 24,
++};
++static const u8 eemg_seg2[EEMG_NUM_PT] = {
++	61, 58, 56, 52, 49, 46, 43, 40, 39, 37, 36, 34, 33, 31, 30, 28,
++};
++static const u8 eemg_seg3[EEMG_NUM_PT] = {
++	61, 58, 56, 52, 49, 46, 43, 40, 39, 38, 37, 36, 35, 34, 33, 32,
++};
++
++static const struct {
++	u8 pt;
++	u32 freq_hz;
++} eemg_opp_map[] = {
++	{ 0, 950000000 },
++	{ 2, 890000000 },
++	{ 7, 670000000 },
++	{ 15, 385000000 },
++};
++
++struct eemg_bank_cfg {
++	u8 ctrl_id;
++	u8 mdes;
++	u8 bdes;
++	u8 mtdes;
++	u8 dcmd;
++	u8 dcbd;
++	u8 dvtx_fixed;
++	u32 max_freq_khz;
++	u8 turn_pt;
++	u8 freq_tbl[EEMG_NUM_PT];
++};
++
++struct mtk_eemgpu {
++	struct device *dev;
++	void __iomem *base;
++	struct clk *clk;
++	u32 devinfo[EEMG_DEVINFO_WORDS];
++	u32 segment_word;
++	u32 pt_code[EEMG_NUM_PT];
++};
++
++static inline u32 eemg_read(struct mtk_eemgpu *priv, u32 off)
++{
++	return readl(priv->base + off);
++}
++
++static inline void eemg_write(struct mtk_eemgpu *priv, u32 off, u32 val)
++{
++	writel(val, priv->base + off);
++}
++
++static u32 eemg_interpolate(u32 y1, u32 y0, u32 x1, u32 x0, u32 ym)
++{
++	u32 ratio, result;
++
++	if (x1 == x0) {
++		result = x1;
++	} else {
++		ratio = (((y1 - y0) * 100) + (x1 - x0 - 1)) / (x1 - x0);
++		result = x1 - ((((y1 - ym) * 10000) + ratio - 1) / ratio) / 100;
++	}
++	return result;
++}
++
++static void eemg_init_bank_cfg(struct eemg_bank_cfg *cfg, int bank,
++			       const u32 *devinfo)
++{
++	const u32 lo_word = devinfo[9];
++	const u32 hi_word = devinfo[8];
++	const u32 det_word = devinfo[14];
++	u32 word;
++	int i;
++
++	memset(cfg, 0, sizeof(*cfg));
++	cfg->ctrl_id = bank;
++
++	if (bank == 0) {
++		word = lo_word;
++		cfg->mdes = (word >> 24) & 0xff;
++		cfg->bdes = (word >> 16) & 0xff;
++		cfg->mtdes = word & 0xff;
++		cfg->dcbd = det_word & 0xff;
++		cfg->dcmd = (det_word >> 8) & 0xff;
++		cfg->dvtx_fixed = EEMG_DVTFIXED_LO;
++		cfg->max_freq_khz = 670000;
++	} else {
++		word = hi_word;
++		cfg->mdes = (word >> 24) & 0xff;
++		cfg->bdes = (word >> 16) & 0xff;
++		cfg->mtdes = word & 0xff;
++		cfg->dcbd = (det_word >> 16) & 0xff;
++		cfg->dcmd = (det_word >> 24) & 0xff;
++		cfg->dvtx_fixed = EEMG_DVTFIXED_HI;
++		cfg->max_freq_khz = 950000;
++	}
++
++	for (i = 0; i < EEMG_NUM_PT; i++) {
++		u32 pct = (eemg_pt_freq_khz[i] * 100 + cfg->max_freq_khz - 1) /
++			  cfg->max_freq_khz;
++
++		cfg->freq_tbl[i] = (u8)pct;
++		if (!cfg->turn_pt && eemg_pt_freq_khz[i] <= 670000)
++			cfg->turn_pt = i;
++	}
++}
++
++static int eemg_run_init02(struct mtk_eemgpu *priv,
++			   const struct eemg_bank_cfg *cfg,
++			   u32 *vop30, u32 *vop74)
++{
++	u32 coresel, tmp30 = 0, tmp74 = 0, vmax, sts;
++	int i, j;
++
++	coresel = eemg_read(priv, EEMGCORESEL) & ~0x7;
++	coresel |= cfg->ctrl_id;
++	coresel |= EEMG_CORESEL_INIT2;
++	/* MT6877 uses LVTS as thermal source (CFG_THERM_LVTS+LVTS_DOMINATOR). */
++	coresel &= 0x0fffffff;
++	eemg_write(priv, EEMGCORESEL, coresel);
++
++	eemg_write(priv, EEMG_DESCHAR,
++		   ((u32)cfg->bdes << 8) | cfg->mdes);
++	eemg_write(priv, EEMG_TEMPCHAR,
++		   ((u32)EEMG_VCO << 16) | ((u32)cfg->mtdes << 8) |
++		   cfg->dvtx_fixed);
++	eemg_write(priv, EEMG_DETCHAR,
++		   ((u32)cfg->dcbd << 8) | cfg->dcmd);
++	eemg_write(priv, EEMG_DCCONFIG, EEMG_DCCONFIG_VAL);
++	eemg_write(priv, EEMG_AGECONFIG, EEMG_AGECONFIG_VAL);
++	eemg_write(priv, EEMG_RUNCONFIG, 0x80000000);
++
++	if (cfg->ctrl_id == 1) {
++		/* HIGH_BANK: points 0 .. turn_pt-1 (turn_pt = 7 < 8). */
++		for (i = 0; i < cfg->turn_pt; i++) {
++			int shift = (i % 4) * 8;
++
++			if (i < 4)
++				tmp30 |= (u32)cfg->freq_tbl[i] << shift;
++			else
++				tmp74 |= (u32)cfg->freq_tbl[i] << shift;
++		}
++	} else {
++		/* LOW_BANK: point turn_pt + last 7 points (9 > 8). */
++		tmp30 = cfg->freq_tbl[cfg->turn_pt] & 0xff;
++		for (i = EEMG_NUM_PT - 7, j = 1; i < EEMG_NUM_PT; i++, j++) {
++			int shift = (j % 4) * 8;
++
++			if (j < 4)
++				tmp30 |= (u32)cfg->freq_tbl[i] << shift;
++			else
++				tmp74 |= (u32)cfg->freq_tbl[i] << shift;
++		}
++	}
++	eemg_write(priv, EEMG_FREQPCT30, tmp30);
++	eemg_write(priv, EEMG_FREQPCT74, tmp74);
++
++	vmax = EEMG_VMAX + cfg->dvtx_fixed;
++	eemg_write(priv, EEMG_LIMITVALS,
++		   (vmax << 24) | ((u32)EEMG_VMIN << 16) |
++		   ((u32)EEMG_DTHI_VAL << 8) | EEMG_DTLO_VAL);
++	eemg_write(priv, EEMG_VBOOT, EEMG_VBOOT_VAL);
++	eemg_write(priv, EEMG_DETWINDOW, EEMG_DETWINDOW_VAL);
++	eemg_write(priv, EEMGCONFIG, EEMG_DETMAX_VAL);
++	eemg_write(priv, EEMG_CHKSHIFT, 0x87);
++	if (eemg_read(priv, EEMG_CHKSHIFT) != 0x87)
++		dev_warn(priv->dev, "EEMG_CHKSHIFT readback mismatch\n");
++	eemg_write(priv, EEMG_CTL0, EEMG_CTL0_GPU);
++	eemg_write(priv, EEMGINTSTS, 0xffffffff);
++	eemg_write(priv, EEMGINTEN, 0x00005f01);
++	eemg_write(priv, EEMG_INIT2VALS, 0);
++	eemg_write(priv, EEMGEN, 0x5);
++	udelay(200);
++
++	for (i = 0; i < 200; i++) {
++		sts = eemg_read(priv, EEMGINTSTS);
++		if (sts & 0x1)
++			break;
++		usleep_range(500, 1000);
++	}
++	if (!(sts & 0x1)) {
++		dev_err(priv->dev,
++			"EEMGPU bank%d INIT02 timeout (sts=0x%08x en=0x%08x)\n",
++			cfg->ctrl_id, sts, eemg_read(priv, EEMGEN));
++		return -ETIMEDOUT;
++	}
++
++	*vop30 = eemg_read(priv, EEMG_VOP30);
++	*vop74 = eemg_read(priv, EEMG_VOP74);
++	eemg_write(priv, EEMGEN, 0x0);
++	eemg_write(priv, EEMGINTSTS, 0x1);
++
++	dev_info(priv->dev,
++		 "bank%d init02: sts=0x%08x vop30=0x%08x vop74=0x%08x\n",
++		 cfg->ctrl_id, sts, *vop30, *vop74);
++	return 0;
++}
++
++static int eemg_read_devinfo(struct mtk_eemgpu *priv)
++{
++	struct device_node *chosen;
++	const void *prop;
++	int len, i;
++	u32 data_size;
++	const u8 *p;
++
++	chosen = of_find_node_by_path("/chosen");
++	if (!chosen)
++		chosen = of_find_node_by_path("/chosen@0");
++	if (!chosen)
++		return -ENODEV;
++
++	prop = of_get_property(chosen, "atag,devinfo", &len);
++	of_node_put(chosen);
++	if (!prop || len < 4 + 4 * (EEMG_DEVINFO_BASE_IDX + EEMG_DEVINFO_WORDS))
++		return -ENODEV;
++
++	memcpy(&data_size, prop, 4);
++	if (data_size > (len - 4) / 4 ||
++	    data_size < EEMG_DEVINFO_BASE_IDX + EEMG_DEVINFO_WORDS)
++		return -ENODEV;
++
++	p = prop + 4;
++	for (i = 0; i < EEMG_DEVINFO_WORDS; i++)
++		memcpy(&priv->devinfo[i],
++		       p + 4 * (EEMG_DEVINFO_BASE_IDX + i), 4);
++
++	memcpy(&priv->segment_word, p + 4 * EEMG_SEGMENT_IDX, 4);
++	return 0;
++}
++
++static int eemg_measure(struct mtk_eemgpu *priv)
++{
++	struct eemg_bank_cfg lo, hi;
++	u32 vop30_lo, vop74_lo, vop30_hi, vop74_hi;
++	u32 tmp;
++	int i, j, ret;
++
++	eemg_init_bank_cfg(&lo, 0, priv->devinfo);
++	eemg_init_bank_cfg(&hi, 1, priv->devinfo);
++
++	dev_info(priv->dev,
++		 "devinfo: hi(MDES=%02x BDES=%02x MTDES=%02x DCMD=%02x DCBD=%02x) lo(MDES=%02x BDES=%02x MTDES=%02x DCMD=%02x DCBD=%02x) segword=0x%08x\n",
++		 hi.mdes, hi.bdes, hi.mtdes, hi.dcmd, hi.dcbd,
++		 lo.mdes, lo.bdes, lo.mtdes, lo.dcmd, lo.dcbd,
++		 priv->segment_word);
++
++	ret = eemg_run_init02(priv, &lo, &vop30_lo, &vop74_lo);
++	if (ret)
++		return ret;
++	ret = eemg_run_init02(priv, &hi, &vop30_hi, &vop74_hi);
++	if (ret)
++		return ret;
++
++	/* HIGH_BANK: points 0..6 from VOP30/74 bytes. */
++	for (i = 0; i < EEMG_TURN_PT; i++) {
++		int shift = (i % 4) * 8;
++
++		tmp = (i < 4) ? vop30_hi : vop74_hi;
++		priv->pt_code[i] = (tmp >> shift) & 0xff;
++	}
++	/* LOW_BANK: point 7 from VOP30[7:0], points 9..15 from bytes. */
++	priv->pt_code[EEMG_TURN_PT] = vop30_lo & 0xff;
++	for (i = EEMG_NUM_PT - 7, j = 1; i < EEMG_NUM_PT; i++, j++) {
++		int shift = (j % 4) * 8;
++
++		tmp = (j < 4) ? vop30_lo : vop74_lo;
++		priv->pt_code[i] = (tmp >> shift) & 0xff;
++	}
++	priv->pt_code[EEMG_TURN_PT + 1] =
++		eemg_interpolate(lo.freq_tbl[EEMG_TURN_PT],
++				 lo.freq_tbl[EEMG_NUM_PT - 7],
++				 priv->pt_code[EEMG_TURN_PT],
++				 priv->pt_code[EEMG_NUM_PT - 7],
++				 lo.freq_tbl[EEMG_TURN_PT + 1]);
++
++	for (i = 0; i < EEMG_NUM_PT; i++)
++		dev_info(priv->dev, "pt[%02d] freq=%u eem=0x%02x\n",
++			 i, eemg_pt_freq_khz[i], priv->pt_code[i]);
++	return 0;
++}
++
++static void eemg_compute_voltages(struct mtk_eemgpu *priv, int temp_mc,
++				  u32 *out_uv)
++{
++	const u8 *orig;
++	u32 pmic[EEMG_NUM_PT];
++	u32 efuse_id;
++	int inv, low_off, t_clamp;
++	int i, k;
++
++	efuse_id = (priv->segment_word >> 14) & 0x3;
++	switch (efuse_id) {
++	case 0x1:
++		orig = eemg_seg3;
++		break;
++	case 0x2:
++		orig = eemg_seg2;
++		break;
++	default:
++		orig = eemg_seg1;
++		break;
++	}
++
++	if (temp_mc <= EEMG_TEMP_EXTRA_LOW) {
++		inv = 2;
++		low_off = EEMG_EXTRA_LOW_TEMP_OFF;
++	} else if (temp_mc <= EEMG_TEMP_LOW) {
++		inv = 1;
++		low_off = EEMG_LOW_TEMP_OFF;
++	} else if (temp_mc >= EEMG_TEMP_HIGH) {
++		inv = 3;
++		low_off = EEMG_HIGH_TEMP_OFF;
++	} else {
++		inv = 0;
++		low_off = 0;
++	}
++	t_clamp = (inv == 1 || inv == 2) ? low_off : 0;
++
++	for (i = 0; i < EEMG_NUM_PT; i++) {
++		int rm = (i < EEMG_TURN_PT) ? -EEMG_DVTFIXED_HI :
++					     -EEMG_DVTFIXED_LO;
++		int v = (int)priv->pt_code[i] + rm;
++		int cap = orig[i] + t_clamp;
++
++		if (v < EEMG_VMIN_CODE)
++			v = EEMG_VMIN_CODE;
++		if (v > EEMG_VMAX_CODE)
++			v = EEMG_VMAX_CODE;
++		v += low_off;
++		if (v > cap)
++			v = cap;
++		pmic[i] = v;
++	}
++	for (i = EEMG_NUM_PT - 1; i > 0; i--) {
++		if (pmic[i] > pmic[i - 1])
++			pmic[i - 1] = pmic[i];
++	}
++
++	dev_info(priv->dev, "temp=%d inv=%d off=%d efuse_id=%u\n",
++		 temp_mc, inv, low_off, efuse_id);
++	for (i = 0; i < EEMG_NUM_PT; i++)
++		dev_info(priv->dev, "pt[%02d] pmic=0x%02x (%u uV)\n",
++			 i, pmic[i], pmic[i] * EEMG_PMIC_STEP_UV +
++			 EEMG_PMIC_BASE_UV);
++
++	for (k = 0; k < ARRAY_SIZE(eemg_opp_map); k++) {
++		u32 pt = eemg_opp_map[k].pt;
++		u32 uv = pmic[pt] * EEMG_PMIC_STEP_UV + EEMG_PMIC_BASE_UV;
++
++		/*
++		 * Mainline panfrost resets the GPU during runtime resume; the
++		 * warm 950MHz/675mV vendor point is not reliable for that reset
++		 * on this chip (700mV works).  Keep the vendor cold point as the
++		 * 950MHz floor; lower OPPs keep the measured per-chip values.
++		 */
++		if (eemg_opp_map[k].freq_hz == 950000000 &&
++		    uv < EEMG_GPU_MAX_FLOOR_UV)
++			uv = EEMG_GPU_MAX_FLOOR_UV;
++
++		out_uv[k] = uv;
++		dev_info(priv->dev, "opp %u Hz -> code %u -> %u uV\n",
++			 eemg_opp_map[k].freq_hz, pmic[pt], uv);
++	}
++}
++
++static bool eemg_gpu_ready(void)
++{
++	struct device_node *np;
++	struct platform_device *gpdev;
++	bool ready = false;
++
++	np = of_find_compatible_node(NULL, NULL, "mediatek,mt6877-mali");
++	if (!np)
++		return false;
++	gpdev = of_find_device_by_node(np);
++	of_node_put(np);
++	if (gpdev) {
++		ready = gpdev->dev.driver &&
++			dev_pm_opp_get_opp_count(&gpdev->dev) > 0;
++		platform_device_put(gpdev);
++	}
++	return ready;
++}
++
++static int eemg_apply_opp(struct mtk_eemgpu *priv, const u32 *uv)
++{
++	struct device_node *np;
++	struct platform_device *pdev;
++	struct device *gpu_dev;
++	struct clk *clk;
++	unsigned long rate;
++	struct dev_pm_opp *opp;
++	int k, ret;
++
++	np = of_find_compatible_node(NULL, NULL, "mediatek,mt6877-mali");
++	if (!np)
++		return -EPROBE_DEFER;
++	pdev = of_find_device_by_node(np);
++	of_node_put(np);
++	if (!pdev)
++		return -EPROBE_DEFER;
++	gpu_dev = &pdev->dev;
++	if (!gpu_dev->driver || dev_pm_opp_get_opp_count(gpu_dev) <= 0) {
++		platform_device_put(pdev);
++		return -EPROBE_DEFER;
++	}
++
++	for (k = 0; k < ARRAY_SIZE(eemg_opp_map); k++) {
++		ret = dev_pm_opp_adjust_voltage(gpu_dev, eemg_opp_map[k].freq_hz,
++						uv[k], uv[k], uv[k]);
++		if (ret)
++			dev_err(priv->dev,
++				"adjust %u Hz to %u uV failed: %d\n",
++				eemg_opp_map[k].freq_hz, uv[k], ret);
++	}
++
++	clk = clk_get(gpu_dev, NULL);
++	if (IS_ERR(clk))
++		clk = clk_get(gpu_dev, "core");
++	if (!IS_ERR(clk)) {
++		rate = clk_get_rate(clk);
++		clk_put(clk);
++		ret = pm_runtime_resume_and_get(gpu_dev);
++		if (ret) {
++			dev_warn(priv->dev, "GPU resume failed: %d\n", ret);
++		} else {
++			unsigned long r = rate;
++
++			opp = dev_pm_opp_find_freq_ceil(gpu_dev, &r);
++			if (IS_ERR(opp)) {
++				r = rate;
++				opp = dev_pm_opp_find_freq_floor(gpu_dev, &r);
++			}
++			if (!IS_ERR(opp)) {
++				ret = dev_pm_opp_set_opp(gpu_dev, opp);
++				if (ret)
++					dev_err(priv->dev,
++						"apply OPP %lu failed: %d\n",
++						r, ret);
++				dev_pm_opp_put(opp);
++			} else {
++				dev_warn(priv->dev,
++					 "no OPP for current rate %lu\n", rate);
++			}
++			pm_runtime_put(gpu_dev);
++		}
++	} else {
++		dev_warn(priv->dev, "cannot get GPU clock\n");
++	}
++
++	platform_device_put(pdev);
++	return 0;
++}
++
++static int mtk_eemgpu_probe(struct platform_device *pdev)
++{
++	struct mtk_eemgpu *priv;
++	struct thermal_zone_device *tz;
++	u32 uv[ARRAY_SIZE(eemg_opp_map)];
++	int temp_mc = 0, ret;
++
++	priv = devm_kzalloc(&pdev->dev, sizeof(*priv), GFP_KERNEL);
++	if (!priv)
++		return -ENOMEM;
++	priv->dev = &pdev->dev;
++
++	ret = eemg_read_devinfo(priv);
++	if (ret) {
++		dev_err(&pdev->dev,
++			"no atag,devinfo in /chosen, keeping signoff OPP\n");
++		return 0;
++	}
++
++	tz = thermal_zone_get_zone_by_name("gpu0-thermal");
++	if (IS_ERR(tz)) {
++		if (PTR_ERR(tz) == -ENODEV || PTR_ERR(tz) == -EINVAL)
++			return -EPROBE_DEFER;
++		dev_warn(&pdev->dev, "cannot get gpu0-thermal: %ld\n",
++			 PTR_ERR(tz));
++	} else if (thermal_zone_get_temp(tz, &temp_mc)) {
++		dev_warn(&pdev->dev, "cannot read gpu0-thermal temp, use 0C\n");
++		temp_mc = 0;
++	}
++
++	if (!eemg_gpu_ready())
++		return -EPROBE_DEFER;
++
++	{
++		struct resource *res;
++
++		res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++		if (!res)
++			return -ENODEV;
++		/* Shared 4K page with LVTS: map without claiming the region. */
++		priv->base = devm_ioremap(&pdev->dev, res->start,
++					  resource_size(res));
++		if (!priv->base)
++			return -ENOMEM;
++	}
++
++	priv->clk = devm_clk_get(&pdev->dev, NULL);
++	if (IS_ERR(priv->clk)) {
++		dev_err(&pdev->dev, "cannot get THERM clock: %ld\n",
++			PTR_ERR(priv->clk));
++		return PTR_ERR(priv->clk);
++	}
++	ret = clk_prepare_enable(priv->clk);
++	if (ret)
++		return ret;
++
++	ret = eemg_measure(priv);
++	if (ret) {
++		dev_err(&pdev->dev,
++			"EEMGPU measurement failed (%d), keeping signoff OPP\n",
++			ret);
++		clk_disable_unprepare(priv->clk);
++		return 0;
++	}
++
++	eemg_compute_voltages(priv, temp_mc, uv);
++	ret = eemg_apply_opp(priv, uv);
++	clk_disable_unprepare(priv->clk);
++	return ret;
++}
++
++static const struct of_device_id mtk_eemgpu_of_match[] = {
++	{ .compatible = "mediatek,mt6877-eemgpu" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, mtk_eemgpu_of_match);
++
++static struct platform_driver mtk_eemgpu_driver = {
++	.probe = mtk_eemgpu_probe,
++	.driver = {
++		.name = "mtk-eemgpu",
++		.of_match_table = mtk_eemgpu_of_match,
++	},
++};
++module_platform_driver(mtk_eemgpu_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6877 GPU EEM voltage calibration");
++MODULE_LICENSE("GPL");
+-- 
+2.53.0
+

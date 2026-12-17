@@ -1,0 +1,171 @@
+From 4655972d31c9c931c8babb39c11dd99917b6a405 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 18:28:23 +0800
+Subject: [PATCH 2/3] power: reset: mt6359: power off through the PMIC power
+ hold
+
+Linux on the ruby MT6877 cannot power off: the bootloader firmware
+reports PSCI v1.1 and SYSTEM_RESET works, but its SYSTEM_OFF leaves
+the SoC powered. The vendor kernel bypasses PSCI and cuts power
+through the PMIC; do the same: after unlocking the TMA key, disable
+the shutdown delay (PSEQ_ELR1 bit 8) and clear PWRHOLD (PPCCTL0 bit 0,
+vendor PMIC_POWER_HOLD()).
+
+The handler is registered at the default SYS_OFF priority and returns
+NOTIFY_DONE on failure, so the broken PSCI SYSTEM_OFF path still runs
+as a fallback and the behavior matches the current one when the PMIC
+write fails.
+
+Safety-Review: writes only TOP_TMA_KEY (0x3a8), PSEQ_ELR1 bit 8
+(0xa56) and PPCCTL0 bit 0 (0xa08) with the vendor key and values; no
+voltage, charger, efuse, thermal or DVFS changes; the intended effect
+is a system power-off.
+---
+ drivers/power/reset/Kconfig           |  10 +++
+ drivers/power/reset/Makefile          |   1 +
+ drivers/power/reset/mt6359-poweroff.c | 100 ++++++++++++++++++++++++++
+ 3 files changed, 111 insertions(+)
+ create mode 100644 drivers/power/reset/mt6359-poweroff.c
+
+diff --git a/drivers/power/reset/Kconfig b/drivers/power/reset/Kconfig
+index bce996bbe..5bad3a721 100644
+--- a/drivers/power/reset/Kconfig
++++ b/drivers/power/reset/Kconfig
+@@ -208,6 +208,16 @@ config POWER_RESET_MT6323
+ 
+ 	  Say Y if you have a board where MT6323 could be found.
+ 
++config POWER_RESET_MT6359
++	bool "MediaTek MT6359 power-off driver"
++	depends on MFD_MT6397
++	help
++	  Power off the system by clearing the power-hold bit of the
++	  MediaTek MT6359 PMIC, after unlocking the TMA key and
++	  disabling the shutdown delay.
++
++	  Say Y if you have a board where MT6359 could be found.
++
+ config POWER_RESET_QNAP
+ 	bool "QNAP power-off driver"
+ 	depends on PLAT_ORION
+diff --git a/drivers/power/reset/Makefile b/drivers/power/reset/Makefile
+index e31cab4ba..5496c3f0c 100644
+--- a/drivers/power/reset/Makefile
++++ b/drivers/power/reset/Makefile
+@@ -17,6 +17,7 @@ obj-$(CONFIG_POWER_RESET_MCF_RCM) += mcf-rcm-reset.o
+ obj-$(CONFIG_POWER_RESET_MACSMC) += macsmc-reboot.o
+ obj-$(CONFIG_POWER_RESET_MSM) += msm-poweroff.o
+ obj-$(CONFIG_POWER_RESET_MT6323) += mt6323-poweroff.o
++obj-$(CONFIG_POWER_RESET_MT6359) += mt6359-poweroff.o
+ obj-$(CONFIG_POWER_RESET_QCOM_PON) += qcom-pon.o
+ obj-$(CONFIG_POWER_RESET_OCELOT_RESET) += ocelot-reset.o
+ obj-$(CONFIG_POWER_RESET_ODROID_GO_ULTRA_POWEROFF) += odroid-go-ultra-poweroff.o
+diff --git a/drivers/power/reset/mt6359-poweroff.c b/drivers/power/reset/mt6359-poweroff.c
+new file mode 100644
+index 000000000..f28b17339
+--- /dev/null
++++ b/drivers/power/reset/mt6359-poweroff.c
+@@ -0,0 +1,100 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Power off through the MediaTek MT6359 PMIC.
++ *
++ * Clearing RG_PWRHOLD cuts the system power. The write sequence mirrors
++ * the vendor kernel: mt6358 v1 pmic.c wk_pmic_enable_sdn_delay() and
++ * mt6359 v1 pmic_initial_setting.c PMIC_POWER_HOLD().
++ */
++
++#include <linux/delay.h>
++#include <linux/kernel.h>
++#include <linux/mfd/mt6397/core.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/reboot.h>
++#include <linux/regmap.h>
++
++#define MT6359_TOP_TMA_KEY		0x3a8
++#define MT6359_TMA_KEY_UNLOCK		0x9ca7
++#define MT6359_PSEQ_ELR1		0xa56
++#define MT6359_PPCCTL0			0xa08
++
++#define MT6359_SDN_DLY_ENB		BIT(8)
++#define MT6359_PWRHOLD			BIT(0)
++
++struct mt6359_pwrc {
++	struct device *dev;
++	struct regmap *regmap;
++};
++
++static int mt6359_do_pwroff(struct sys_off_data *data)
++{
++	struct mt6359_pwrc *pwrc = data->cb_data;
++	int ret;
++
++	ret = regmap_write(pwrc->regmap, MT6359_TOP_TMA_KEY,
++			   MT6359_TMA_KEY_UNLOCK);
++	if (!ret)
++		ret = regmap_update_bits(pwrc->regmap, MT6359_PSEQ_ELR1,
++					 MT6359_SDN_DLY_ENB, 0);
++	if (!ret)
++		ret = regmap_write(pwrc->regmap, MT6359_TOP_TMA_KEY, 0);
++	if (!ret)
++		ret = regmap_update_bits(pwrc->regmap, MT6359_PPCCTL0,
++					 MT6359_PWRHOLD, 0);
++	if (ret) {
++		dev_err(pwrc->dev, "failed to power off: %d\n", ret);
++		return NOTIFY_DONE;
++	}
++
++	/* Wait for the power to drop, otherwise notice with a warning */
++	mdelay(1000);
++	WARN_ONCE(1, "Unable to power off system\n");
++
++	return NOTIFY_DONE;
++}
++
++static int mt6359_pwrc_probe(struct platform_device *pdev)
++{
++	struct mt6397_chip *mt6397_chip = dev_get_drvdata(pdev->dev.parent);
++	struct mt6359_pwrc *pwrc;
++	int ret;
++
++	pwrc = devm_kzalloc(&pdev->dev, sizeof(*pwrc), GFP_KERNEL);
++	if (!pwrc)
++		return -ENOMEM;
++
++	pwrc->dev = &pdev->dev;
++	pwrc->regmap = mt6397_chip->regmap;
++
++	ret = devm_register_sys_off_handler(&pdev->dev,
++					    SYS_OFF_MODE_POWER_OFF,
++					    SYS_OFF_PRIO_DEFAULT,
++					    mt6359_do_pwroff, pwrc);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret,
++				     "failed to register power-off handler\n");
++
++	return 0;
++}
++
++static const struct of_device_id mt6359_pwrc_dt_match[] = {
++	{ .compatible = "mediatek,mt6359-pwrc" },
++	{}
++};
++MODULE_DEVICE_TABLE(of, mt6359_pwrc_dt_match);
++
++static struct platform_driver mt6359_pwrc_driver = {
++	.probe = mt6359_pwrc_probe,
++	.driver = {
++		.name = "mt6359-pwrc",
++		.of_match_table = mt6359_pwrc_dt_match,
++	},
++};
++module_platform_driver(mt6359_pwrc_driver);
++
++MODULE_DESCRIPTION("Poweroff driver for MediaTek MT6359 PMIC");
++MODULE_AUTHOR("lky005 <lky005@users.noreply.github.com>");
++MODULE_LICENSE("GPL");
+-- 
+2.53.0
+

@@ -1,0 +1,24 @@
+From: lky005 <lky005@users.noreply.github.com>
+Subject: [PATCH] meson: build dril when only EGL is enabled
+
+The dril gallium DRI shim is required by panfrost kmsro when GLX/X11 are
+disabled but EGL is enabled. The upstream condition only covers glx=dri
+and X11 platforms; extend it with with_egl.
+
+Local build-time patch for the S8 Mesa 26.3.2 panfrost staging build.
+Not for upstream submission.
+---
+ src/meson.build | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/meson.build b/src/meson.build
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -162,6 +162,6 @@
+ endif
+ if with_gallium
+-  if with_glx == 'dri' or with_platform_x11
++  if with_glx == 'dri' or with_platform_x11 or with_egl
+     subdir('gallium/targets/dril')
+   endif
+ endif

@@ -1,0 +1,801 @@
+From e579fbf4796760260cfa8e20949261212143bd1e Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 13:56:06 +0800
+Subject: [PATCH 4/9] soc: mediatek: mcupm: implement vendor hybrid CPU DVFS
+ for the little cluster
+
+Drive CPU DVFS through the MCUPM firmware following the vendor cpufreq_v1
+hybrid path instead of AP-side PLL writes:
+
+- mtk-mcupm-cpufreq: write the per-cluster PVT ladders into csram, run the
+  IPI_DVFS_INIT_PTBL/INIT handshake, push the target slot into WFI_S and read
+  CUR_FREQ_S back.  Activation is graded by a DT property
+  (mediatek,dvfs-activate = none/ptbl/init/full); default none only writes the
+  ladders so bring-up can proceed safely.  Only the little cluster gets a
+  policy; the big cluster stays parked at the LK frequency.
+- mtk-mcupm: use the block-0 size (0x100100) and the correct tail magic for
+  the PLT handshake, initialise the logger control block, and export
+  mtk_mcupm_plt_ready().
+- DT: add the mt6877-mcupm-dvfs node with this device's calibrated L/B/CCI
+  ladders (read back from the stock firmware csram), a toprgu watchdog node
+  and a ramoops max-reason, and drop mt6877 from mediatek-cpufreq so the
+  mcupm driver owns the policy.
+
+Verified on device: csram is writable, the ladders land, and the graded
+none/ptbl levels boot clean (taint=0).  The IPI_DVFS_INIT step is a timing
+race (dodged with initcall_debug) and the firmware DVFS engine still does not
+run because the PLT handshake returns ack=0; tracked in the handover.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  |  86 ++++
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi      |  14 +-
+ drivers/cpufreq/mediatek-cpufreq.c            |  10 -
+ drivers/cpufreq/mtk-mcupm-cpufreq.c           | 384 ++++++++++++++----
+ drivers/soc/mediatek/mtk-mcupm.c              |  40 +-
+ include/linux/soc/mediatek/mtk-mcupm.h        |   6 +
+ 6 files changed, 446 insertions(+), 94 deletions(-)
+ mode change 100755 => 100644 drivers/cpufreq/mtk-mcupm-cpufreq.c
+ mode change 100755 => 100644 drivers/soc/mediatek/mtk-mcupm.c
+ mode change 100755 => 100644 include/linux/soc/mediatek/mtk-mcupm.h
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index 542b2ceb3..2f21771d1 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -71,6 +71,8 @@ ramoops@48090000 {
+ 			record-size = <0x40000>;
+ 			console-size = <0x40000>;
+ 			pmsg-size = <0x10000>;
++			/* keep the dump across panic/oops and hw watchdog reset */
++			max-reason = <0x7f>;
+ 			no-map;
+ 		};
+ 
+@@ -487,3 +489,87 @@ mcupm_share: reserve-memory-mcupm_share {
+ 		alloc-ranges = <0 0x40000000 0 0x60000000>;
+ 	};
+ };
++
++/*
++ * L13-B3 stage 2: hand the little CPU cluster to the MCUPM firmware.
++ *
++ * The firmware owns CPU DVFS; the AP only writes the V/F ladder into csram
++ * and the target slot on each frequency change.  The ladder below is the
++ * calibrated table read back from this device's stock firmware (csram at
++ * 0x0011bc00), so it matches the chip's EEM calibration exactly.  Each entry
++ * is (freq_MHz, vproc_code, post_div, clk_div); vproc = code * 625 uV.
++ *
++ * The big cluster (B-table) and CCI (CCI-table) ladders are written too so the
++ * firmware sees the same values as stock, but the driver parks them at their
++ * lowest slot and does not build a cpufreq policy for them, so they stay at
++ * the LK frequency.
++ */
++&{/dvfsp@0011bc00} {
++	status = "okay";
++	compatible = "mediatek,mt6877-mcupm-dvfs";
++	change_flag = <0x01>;
++	/* Bring-up stage: load the V/F ladder and start firmware DVFS engine,
++	 * WFI_S parked, no policy yet. */
++	mediatek,dvfs-activate = "init";
++
++	/* little cluster (A55), 2000..500 MHz */
++	L-table = <0x7d0 0x7f 0x01 0x01
++		   0x76f 0x7c 0x01 0x01
++		   0x708 0x78 0x01 0x01
++		   0x6a7 0x74 0x01 0x01
++		   0x640 0x70 0x01 0x01
++		   0x5df 0x6e 0x02 0x01
++		   0x57f 0x6c 0x02 0x01
++		   0x51e 0x69 0x02 0x01
++		   0x4ec 0x68 0x02 0x01
++		   0x47e 0x65 0x02 0x01
++		   0x41d 0x63 0x02 0x01
++		   0x3d4 0x61 0x02 0x01
++		   0x384 0x5f 0x02 0x01
++		   0x2e4 0x5b 0x04 0x01
++		   0x28a 0x58 0x04 0x01
++		   0x1f4 0x58 0x04 0x01>;
++
++	/* big cluster (A78), parked at the lowest slot (650 MHz) */
++	B-table = <0xa28 0x8e 0x01 0x01
++		   0x960 0x88 0x01 0x01
++		   0x8e3 0x83 0x01 0x01
++		   0x866 0x7f 0x01 0x01
++		   0x7d0 0x7a 0x01 0x01
++		   0x76c 0x77 0x01 0x01
++		   0x708 0x73 0x01 0x01
++		   0x67c 0x6e 0x01 0x01
++		   0x604 0x6c 0x02 0x01
++		   0x596 0x69 0x02 0x01
++		   0x514 0x67 0x02 0x01
++		   0x474 0x63 0x02 0x01
++		   0x410 0x61 0x02 0x01
++		   0x38e 0x5e 0x02 0x01
++		   0x2e4 0x5a 0x04 0x01
++		   0x28a 0x58 0x04 0x01>;
++
++	/* CCI, parked at the lowest slot (520 MHz) */
++	CCI-table = <0x6a4 0x81 0x01 0x01
++		     0x655 0x7e 0x01 0x01
++		     0x606 0x7a 0x02 0x01
++		     0x5a0 0x75 0x02 0x01
++		     0x546 0x70 0x02 0x01
++		     0x4f7 0x6e 0x02 0x01
++		     0x460 0x6a 0x02 0x01
++		     0x411 0x68 0x02 0x01
++		     0x3c2 0x65 0x02 0x01
++		     0x384 0x63 0x02 0x01
++		     0x348 0x62 0x02 0x01
++		     0x2e4 0x5f 0x04 0x01
++		     0x295 0x5d 0x04 0x01
++		     0x258 0x5b 0x04 0x01
++		     0x230 0x5a 0x04 0x01
++		     0x208 0x58 0x04 0x01>;
++};
++
++/*
++ * The big cluster keeps its single-point OPP table (from mt6877.dtsi) so the
++ * OPP core can resolve the shared-OPP topology for the little cluster.  The
++ * driver builds no cpufreq policy for it, so the firmware keeps it parked at
++ * the LK frequency.
++ */
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index b913cfb67..469c69bab 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -218,6 +218,19 @@ soc: soc {
+ 		dma-ranges = <0x0 0x0 0x0 0x0 0x4 0x0>;
+ 		ranges;
+ 
++		/*
++		 * TopRGU watchdog.  Enabled for bring-up forensics only: if the
++		 * kernel soft-hangs (e.g. a bad firmware DVFS step) the watchdog
++		 * resets the SoC so ramoops keeps the console tail; a healthy
++		 * system must keep pinging it.  Disable for production.
++		 */
++		watchdog: watchdog@10007000 {
++			compatible = "mediatek,mt6589-wdt";
++			reg = <0 0x10007000 0 0x1000>;
++			interrupts = <GIC_SPI 109 IRQ_TYPE_LEVEL_HIGH>;
++			timeout-sec = <30>;
++		};
++
+ 		gic: interrupt-controller@c000000 {
+ 			compatible = "arm,gic-v3";
+ 			#interrupt-cells = <3>;
+@@ -235,7 +248,6 @@ topckgen: syscon@10000000 {
+ 			reg = <0 0x10000000 0 0x1000>;
+ 			#clock-cells = <1>;
+ 		};
+-
+ 		infracfg_ao: syscon@10001000 {
+ 			compatible = "mediatek,mt6877-infracfg_ao", "syscon";
+ 			reg = <0 0x10001000 0 0x1000>;
+diff --git a/drivers/cpufreq/mediatek-cpufreq.c b/drivers/cpufreq/mediatek-cpufreq.c
+index 842a1eb7c..53fc2620d 100644
+--- a/drivers/cpufreq/mediatek-cpufreq.c
++++ b/drivers/cpufreq/mediatek-cpufreq.c
+@@ -717,15 +717,6 @@ static const struct mtk_cpufreq_platform_data mt7988_platform_data = {
+ };
+ 
+ 
+-static const struct mtk_cpufreq_platform_data mt6877_platform_data = {
+-	.min_volt_shift = 100000,
+-	.max_volt_shift = 200000,
+-	.proc_max_volt = 1050000,
+-	.sram_min_volt = 0,
+-	.sram_max_volt = 1300000,
+-	.ccifreq_supported = false,
+-};
+-
+ static const struct mtk_cpufreq_platform_data mt8183_platform_data = {
+ 	.min_volt_shift = 100000,
+ 	.max_volt_shift = 200000,
+@@ -765,7 +756,6 @@ static const struct of_device_id mtk_cpufreq_machines[] __initconst __maybe_unus
+ 	{ .compatible = "mediatek,mt8173", .data = &mt2701_platform_data },
+ 	{ .compatible = "mediatek,mt8176", .data = &mt2701_platform_data },
+ 	{ .compatible = "mediatek,mt8183", .data = &mt8183_platform_data },
+-	{ .compatible = "mediatek,mt6877", .data = &mt6877_platform_data },
+ 	{ .compatible = "mediatek,mt8186", .data = &mt8186_platform_data },
+ 	{ .compatible = "mediatek,mt8365", .data = &mt2701_platform_data },
+ 	{ .compatible = "mediatek,mt8516", .data = &mt8516_platform_data },
+diff --git a/drivers/cpufreq/mtk-mcupm-cpufreq.c b/drivers/cpufreq/mtk-mcupm-cpufreq.c
+old mode 100755
+new mode 100644
+index bc75c12f4..e3f259aa2
+--- a/drivers/cpufreq/mtk-mcupm-cpufreq.c
++++ b/drivers/cpufreq/mtk-mcupm-cpufreq.c
+@@ -1,19 +1,34 @@
+ // SPDX-License-Identifier: GPL-2.0
+ /*
+- * MediaTek MCUPM-backed CPUFreq driver.
++ * MediaTek MCUPM-backed CPUFreq driver (vendor "hybrid" path).
+  *
+- * On MT6877-class SoCs the CPU cluster voltage/frequency pairs are owned by
+- * the MCUPM co-processor firmware (with per-chip EEM calibration).  The AP
+- * therefore never writes PLLs or the CPU PMIC rails directly; it only pushes
+- * the target OPP index into the MCUPM shared SRAM (csram) and the firmware
+- * applies the matching voltage and frequency.
++ * On MT6877 the CPU cluster voltage/frequency pairs are owned by the MCUPM
++ * co-processor firmware, which runs with per-chip EEM calibration.  The AP
++ * never writes PLLs or the CPU PMIC rails directly.  Following the vendor
++ * cpufreq_v1 hybrid sequence, the AP:
+  *
+- * This driver exposes the standard cpufreq interface and maps each target
+- * frequency to an OPP index written to csram[OFFS_WFI_S + cluster*4].
++ *   1. writes the per-cluster PVT ladders (freq + calibrated voltage code)
++ *      into the MCUPM shared SRAM ("csram") so the firmware has the V/F pairs
++ *      for this exact chip (cpuhvfs_pvt_tbl_create());
++ *   2. parks every cluster that is not driven here at its lowest ladder slot,
++ *      so the firmware's DVFS timer keeps it at the LK frequency instead of
++ *      ramping it up;
++ *   3. runs the two-step DVFS handshake over the CH_S_CPU_DVFS IPI channel
++ *      (cpuhvfs_set_init_ptbl() then cpuhvfs_set_init_sta());
++ *   4. pushes the target PVT slot into csram[OFFS_WFI_S + cluster*4] on every
++ *      frequency change; the firmware applies the matching voltage and moves
++ *      the ARMPLL DDS itself.
+  *
+- * Based on the upstream-style driver in Samsung's A34x 6.18 kernel
+- * (mediatek-mcupm-cpufreq) and the vendor cpufreq_v1 hybrid path
+- * (cpuhvfs_set_dvfs()).
++ * Voltage source: the per-model "L-table/B-table/CCI-table" properties on the
++ * dvfsp node (vendor mtk_cpufreq_hybrid.c:1059, dtsn[]={"L-table",...}).  This
++ * is the vendor mechanism for shipping a board-specific voltage table in DT;
++ * ruby carries the values captured from the stock firmware's own csram, so the
++ * ladder matches this chip's EEM calibration.
++ *
++ * Stage 1 drives only the little cluster (it is the only one with an OPP
++ * table in DT).  The big cluster has no OPP table and stays parked at the LK
++ * frequency; its csram ladder is still written so the firmware sees the same
++ * values as stock, but its WFI_S slot is pinned to the lowest rung.
+  */
+ 
+ #include <linux/cpu.h>
+@@ -23,19 +38,38 @@
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/string.h>
+ #include <linux/of_address.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_opp.h>
+ #include <linux/soc/mediatek/mtk-mcupm.h>
+ #include <linux/soc/mediatek/mtk_tinysys_ipi.h>
+ 
+-/* csram layout (vendor cpufreq_v1 hybrid). */
+-#define OFFS_WFI_S		0x037c
+-#define OFFS_CUR_FREQ_S		0x0354
++/* csram layout (vendor cpufreq_v1/src/v2/mtk_cpufreq_hybrid.c). */
++#define OFFS_TBL_S		0x0010	/* PVT ladder, 36 words per cluster */
++#define OFFS_WFI_S		0x037c	/* target PVT slot per cluster */
++#define OFFS_CUR_FREQ_S		0x0354	/* firmware-reported PVT slot */
++#define OFFS_EEM_S		0x0300	/* per-cluster "ladder updated" flag */
++#define OFFS_SCHED_DIS		0x02bc	/* disable sched-assist DVFS */
++
++#define NR_FREQ			16
++#define PVT_STRIDE		36	/* words between cluster ladders */
++#define NR_CLUSTER		3	/* LL, L, CCI (vendor enum order) */
+ 
+-/* CH_S_CPU_DVFS init command (vendor mtk_cpufreq_hybrid.h). */
++/* DVFS IPI command ids (vendor enum cpu_dvfs_ipi_type). */
++#define IPI_DVFS_INIT_PTBL	0
+ #define IPI_DVFS_INIT		1
+ 
++/* Vendor PVT entry words: (voltage_code << 16) | freq_mhz. */
++#define PVT_FREQ_MASK		0xffff
++#define PVT_VOLT_SHIFT		16
++#define PVT_VOLT_MASK		0xfff
++
++/* DT ladder property per vendor cluster order: LL, L, CCI. */
++static const char * const mcupm_pvt_names[NR_CLUSTER] = {
++	"L-table", "B-table", "CCI-table"
++};
++
+ struct mcupm_cpufreq_ipi_data {
+ 	u32 cmd;
+ 	union {
+@@ -49,11 +83,15 @@ struct mcupm_cpu_dvfs_info {
+ 	struct cpumask cpus;
+ 	struct device *cpu_dev;
+ 	struct list_head list;
+-	void __iomem *csram_base;
+ 	unsigned int cluster;
++	/* freq ladder copied from DT, in the firmware's PVT order (MHz). */
++	u32 freq[NR_FREQ];
++	unsigned int nr_freq;
+ };
+ 
+ static LIST_HEAD(dvfs_info_list);
++static void __iomem *mcupm_csram;
++static struct mcupm_cpufreq_ipi_data mcupm_ipi_buf;
+ 
+ static struct mcupm_cpu_dvfs_info *mcupm_dvfs_lookup(int cpu)
+ {
+@@ -68,51 +106,103 @@ static struct mcupm_cpu_dvfs_info *mcupm_dvfs_lookup(int cpu)
+ 	return NULL;
+ }
+ 
+-static int mcupm_cpufreq_set_target(struct cpufreq_policy *policy,
+-				    unsigned int index)
++/*
++ * Convert a frequency (kHz) to the firmware PVT slot for @info's cluster, or
++ * -1 if it is not in the ladder.  Matching by frequency (not cpufreq table
++ * index) keeps us correct even though dev_pm_opp orders the OPP table
++ * independently of the vendor PVT layout.
++ */
++static int mcupm_freq_to_slot(struct mcupm_cpu_dvfs_info *info, u32 khz)
+ {
+-	struct mcupm_cpu_dvfs_info *info = policy->driver_data;
++	u32 mhz = khz / 1000;
++	unsigned int i;
+ 
+-	writel_relaxed(index, info->csram_base +
+-		       (OFFS_WFI_S + info->cluster * 4));
+-	arch_set_freq_scale(policy->related_cpus,
+-			    policy->freq_table[index].frequency,
+-			    policy->cpuinfo.max_freq);
++	for (i = 0; i < info->nr_freq; i++)
++		if (info->freq[i] == mhz)
++			return i;
++	return -1;
++}
+ 
++/*
++ * Write one cluster's PVT ladder into csram[OFFS_TBL_S + c*36].  Vendor layout
++ * per cluster: words [0..15] = (volt_code << 16) | freq, words [16..31] =
++ * (clk_div << 16) | post_div.  Returns the ladder frequency array so the
++ * cpufreq front-end can map a target frequency back to its slot.
++ */
++static int mcupm_write_ladder(struct device *dev, unsigned int cluster,
++			      u32 *freq_out)
++{
++	u32 table[NR_FREQ * 4];
++	unsigned int base = OFFS_TBL_S + cluster * PVT_STRIDE * 4;
++	int i, ret;
++
++	ret = of_property_read_u32_array(dev->of_node, mcupm_pvt_names[cluster],
++					 table, ARRAY_SIZE(table));
++	if (ret)
++		return ret;
++
++	for (i = 0; i < NR_FREQ; i++) {
++		u32 freq = table[i * 4 + 0] & PVT_FREQ_MASK;
++		u32 volt = table[i * 4 + 1] & PVT_VOLT_MASK;
++		u32 postdiv = table[i * 4 + 2];
++		u32 clkdiv = table[i * 4 + 3];
++
++		if (freq_out)
++			freq_out[i] = freq;
++		writel_relaxed((volt << PVT_VOLT_SHIFT) | freq,
++			       mcupm_csram + base + i * 4);
++		writel_relaxed((clkdiv << PVT_VOLT_SHIFT) | postdiv,
++			       mcupm_csram + base + (NR_FREQ + i) * 4);
++	}
++
++	/* Tell the firmware this cluster's ladder was (re)written. */
++	writel_relaxed(1, mcupm_csram + OFFS_EEM_S + cluster * 4);
++	dev_info(dev, "PVT %s loaded for cluster %u\n",
++		 mcupm_pvt_names[cluster], cluster);
+ 	return 0;
+ }
+ 
+-static unsigned int mcupm_cpufreq_get(unsigned int cpu)
++static int mcupm_send_dvfs_cmd(int cmd, u32 arg0)
+ {
+-	struct mcupm_cpu_dvfs_info *info = mcupm_dvfs_lookup(cpu);
+-	struct cpufreq_policy *policy;
+-
+-	if (!info)
+-		return 0;
++	struct mcupm_cpufreq_ipi_data ipi = { 0 };
+ 
+-	policy = cpufreq_cpu_get_raw(cpu);
+-	if (!policy || !policy->freq_table)
+-		return 0;
++	ipi.cmd = cmd;
++	ipi.u.set_fv.arg[0] = arg0;
+ 
+-	/* The firmware keeps csram current-freq index in sync. */
+-	return policy->freq_table[readl_relaxed(info->csram_base +
+-			(OFFS_CUR_FREQ_S + info->cluster * 4))].frequency;
++	return mtk_ipi_send_compl(&mcupm_ipidev, CH_S_CPU_DVFS,
++				  IPI_SEND_POLLING, &ipi,
++				  sizeof(ipi) / MBOX_SLOT_SIZE, 2000);
+ }
+ 
+-static int mcupm_cpu_dvfs_info_init(struct mcupm_cpu_dvfs_info *info, int cpu)
++static int mcupm_cpufreq_set_target(struct cpufreq_policy *policy,
++				    unsigned int index)
+ {
+-	int ret;
++	struct mcupm_cpu_dvfs_info *info = policy->driver_data;
++	u32 freq = policy->freq_table[index].frequency;
++	int slot = mcupm_freq_to_slot(info, freq);
+ 
+-	ret = dev_pm_opp_of_get_sharing_cpus(info->cpu_dev, &info->cpus);
+-	if (ret)
+-		return ret;
++	if (slot < 0)
++		return -EINVAL;
+ 
+-	return dev_pm_opp_of_cpumask_add_table(&info->cpus);
++	writel_relaxed(slot, mcupm_csram + OFFS_WFI_S + info->cluster * 4);
++	arch_set_freq_scale(policy->related_cpus, freq,
++			    policy->cpuinfo.max_freq);
++	return 0;
+ }
+ 
+-static void mcupm_cpu_dvfs_info_release(struct mcupm_cpu_dvfs_info *info)
++static unsigned int mcupm_cpufreq_get(unsigned int cpu)
+ {
+-	dev_pm_opp_of_cpumask_remove_table(&info->cpus);
++	struct mcupm_cpu_dvfs_info *info = mcupm_dvfs_lookup(cpu);
++	u32 slot;
++
++	if (!info || !info->nr_freq)
++		return 0;
++
++	slot = readl_relaxed(mcupm_csram + OFFS_CUR_FREQ_S + info->cluster * 4);
++	if (slot >= info->nr_freq)
++		slot = 0;
++
++	return info->freq[slot] * 1000;
+ }
+ 
+ static int mcupm_cpufreq_init(struct cpufreq_policy *policy)
+@@ -156,77 +246,210 @@ static struct cpufreq_driver mcupm_cpufreq_driver = {
+ 	.name		= "mcupm-cpufreq",
+ };
+ 
+-static int mcupm_cpufreq_probe(struct platform_device *pdev)
++static void mcupm_release_clusters(void)
+ {
+ 	struct mcupm_cpu_dvfs_info *info;
+-	struct mcupm_cpufreq_ipi_data ipi = { 0 };
+ 	struct list_head *pos, *tmp;
+-	struct device *cpu_dev;
+-	int cpu, ret, cluster = 0;
+ 
+-	/* Hand DVFS control to the firmware and wait for the handshake. */
+-	ret = mtk_ipi_register(&mcupm_ipidev, CH_S_CPU_DVFS, NULL, NULL, &ipi);
+-	if (ret) {
+-		dev_err(&pdev->dev, "CH_S_CPU_DVFS register failed: %d\n", ret);
+-		return ret;
++	list_for_each_safe(pos, tmp, &dvfs_info_list) {
++		info = list_entry(pos, struct mcupm_cpu_dvfs_info, list);
++		dev_pm_opp_of_cpumask_remove_table(&info->cpus);
++		list_del(pos);
+ 	}
++}
+ 
+-	ipi.cmd = IPI_DVFS_INIT;
+-	ipi.u.set_fv.arg[0] = 1;
+-	ret = mtk_ipi_send_compl(&mcupm_ipidev, CH_S_CPU_DVFS,
+-				 IPI_SEND_POLLING, &ipi,
+-				 sizeof(ipi) / MBOX_SLOT_SIZE, 2000);
+-	if (ret) {
+-		dev_err(&pdev->dev, "DVFS init IPI failed: %d\n", ret);
++static int mcupm_cpufreq_probe(struct platform_device *pdev)
++{
++	struct mcupm_cpu_dvfs_info *info;
++	struct device *cpu_dev;
++	struct cpumask cpus;
++	bool driven[NR_CLUSTER] = { false };
++	const char *activate;
++	unsigned int cluster, i;
++	int cpu, ret, level;
++
++	pr_info("mcupm-cpufreq: probe start\n");
++
++	/*
++	 * The MCUPM transport must be up (its probe runs the PLT handshake we
++	 * gate on below).  Defer until it is, so the probe order is irrelevant.
++	 */
++	if (!mcupm_ipidev.ipi_inited)
++		return -EPROBE_DEFER;
++
++	/*
++	 * The dvfsp node exposes the same window twice; the vendor hybrid
++	 * driver maps the second cell (of_iomap(np, 1)) as csram.
++	 */
++	mcupm_csram = of_iomap(pdev->dev.of_node, 1);
++	if (!mcupm_csram) {
++		dev_err(&pdev->dev, "cannot map csram\n");
++		return -ENOMEM;
++	}
++
++	/* Register the firmware status channel (may exist from plt init). */
++	ret = mtk_ipi_register(&mcupm_ipidev, CH_S_CPU_DVFS, NULL, NULL,
++			       &mcupm_ipi_buf);
++	if (ret && ret != IPI_DUPLEX) {
++		dev_err(&pdev->dev, "CH_S_CPU_DVFS register failed: %d\n", ret);
+ 		return ret;
+ 	}
+ 
++	/*
++	 * Build a cpufreq policy only for the little cluster.  The OPP core
++	 * needs every CPU to have an OPP node for dev_pm_opp_of_get_sharing_cpus()
++	 * to succeed, so the big cluster keeps its single-point OPP table; we
++	 * simply never register a policy for it here, leaving it to the
++	 * firmware at the LK frequency.
++	 */
++	cluster = 0;
+ 	for_each_possible_cpu(cpu) {
+ 		if (mcupm_dvfs_lookup(cpu))
+ 			continue;
+ 
+-		info = devm_kzalloc(&pdev->dev, sizeof(*info), GFP_KERNEL);
+-		if (!info) {
+-			ret = -ENOMEM;
+-			goto release;
+-		}
+-
+ 		cpu_dev = get_cpu_device(cpu);
+ 		if (!cpu_dev) {
+-			ret = -ENODEV;
+-			goto release;
++			pr_info("mcupm-cpufreq: cpu%d no device\n", cpu);
++			continue;
+ 		}
+-		info->cpu_dev = cpu_dev;
+ 
+-		ret = mcupm_cpu_dvfs_info_init(info, cpu);
+-		if (ret)
+-			goto release;
++		cpumask_clear(&cpus);
++		ret = dev_pm_opp_of_get_sharing_cpus(cpu_dev, &cpus);
++		if (ret || cpumask_empty(&cpus)) {
++			pr_info("mcupm-cpufreq: cpu%d sharing_cpus ret=%d empty=%d\n",
++				cpu, ret, cpumask_empty(&cpus));
++			continue;	/* no OPP table: parked cluster */
++		}
+ 
+-		info->csram_base = of_iomap(pdev->dev.of_node, 0);
+-		if (!info->csram_base) {
++		ret = dev_pm_opp_of_cpumask_add_table(&cpus);
++		if (ret) {
++			pr_info("mcupm-cpufreq: cpu%d add_table ret=%d\n", cpu, ret);
++			continue;
++		}
++
++		/* Only the little cluster (LL, PVT index 0) gets a policy. */
++		if (cluster != 0) {
++			dev_pm_opp_of_cpumask_remove_table(&cpus);
++			cluster++;
++			continue;
++		}
++
++		info = devm_kzalloc(&pdev->dev, sizeof(*info), GFP_KERNEL);
++		if (!info) {
++			dev_pm_opp_of_cpumask_remove_table(&cpus);
+ 			ret = -ENOMEM;
+ 			goto release;
+ 		}
+-		info->cluster = cluster++;
++		info->cpu_dev = cpu_dev;
++		info->cluster = cluster;
++		cpumask_copy(&info->cpus, &cpus);
++
++		ret = mcupm_write_ladder(&pdev->dev, info->cluster, info->freq);
++		if (ret) {
++			dev_pm_opp_of_cpumask_remove_table(&cpus);
++			devm_kfree(&pdev->dev, info);
++			cluster++;
++			continue;
++		}
++		info->nr_freq = NR_FREQ;
++		driven[info->cluster] = true;
+ 
+ 		list_add(&info->list, &dvfs_info_list);
++		cluster++;
++	}
++
++	if (list_empty(&dvfs_info_list)) {
++		ret = -ENODEV;
++		goto release;
++	}
++
++	/*
++	 * Park every cluster we do not drive at its lowest ladder slot.  The
++	 * firmware DVFS timer keeps polling WFI_S; pinning the big cluster (1)
++	 * and CCI (2) to the last rung keeps them at the LK frequency even
++	 * though the ladder is now valid.
++	 */
++	for (i = 0; i < NR_CLUSTER; i++) {
++		if (driven[i])
++			continue;
++		if (!mcupm_write_ladder(&pdev->dev, i, NULL))
++			writel_relaxed(NR_FREQ - 1,
++				       mcupm_csram + OFFS_WFI_S + i * 4);
++		else
++			dev_info(&pdev->dev, "cluster %u: no %s, left to LK\n",
++				 i, mcupm_pvt_names[i]);
++	}
++
++	/*
++	 * DVFS activation is gated by a DT property, not by the PLT handshake:
++	 * vendor starts firmware DVFS from fs_initcall, before PLT, and does
++	 * not require PLT to succeed.  "mediatek,dvfs-activate" selects how far
++	 * to go, so bring-up can proceed in safe steps:
++	 *
++	 *   (absent)  write ladders only, no firmware start, no policy (default)
++	 *   "ptbl"    + IPI_DVFS_INIT_PTBL (load V/F table), still no policy
++	 *   "init"    + IPI_DVFS_INIT + sched-disable, no policy (WFI_S parked)
++	 *   "full"    + same as init, then register policies so the scheduler
++	 *              can move WFI_S
++	 */
++	level = of_property_read_string(pdev->dev.of_node,
++					"mediatek,dvfs-activate", &activate);
++	if (level || !strcmp(activate, "none")) {
++		dev_info(&pdev->dev,
++			"DVFS not activated; ladders written only\n");
++		return 0;
++	}
++
++	/* Hand the ladders to the firmware (load the V/F table). */
++	ret = mcupm_send_dvfs_cmd(IPI_DVFS_INIT_PTBL, 0);
++	if (ret) {
++		dev_err(&pdev->dev, "INIT_PTBL failed: %d\n", ret);
++		return 0;
++	}
++
++	if (!strcmp(activate, "ptbl")) {
++		dev_info(&pdev->dev, "DVFS: PTBL loaded, not started\n");
++		return 0;
++	}
++
++	ret = mcupm_send_dvfs_cmd(IPI_DVFS_INIT, 1);
++	if (ret) {
++		dev_err(&pdev->dev, "DVFS INIT failed: %d\n", ret);
++		return 0;
++	}
++
++	/* Vendor disables sched-assist DVFS right after INIT. */
++	writel_relaxed(1, mcupm_csram + OFFS_SCHED_DIS);
++
++	if (!strcmp(activate, "init")) {
++		dev_info(&pdev->dev,
++			"DVFS: engine started, WFI_S parked, no policy\n");
++		return 0;
+ 	}
+ 
+ 	ret = cpufreq_register_driver(&mcupm_cpufreq_driver);
+ 	if (ret)
+ 		goto release;
+ 
++	for (i = 0; i < NR_CLUSTER; i++)
++		dev_info(&pdev->dev, "WFI_S[%u]=%u\n", i,
++			 readl_relaxed(mcupm_csram + OFFS_WFI_S + i * 4));
++
+ 	return 0;
+ 
+ release:
+-	list_for_each_safe(pos, tmp, &dvfs_info_list) {
+-		info = list_entry(pos, struct mcupm_cpu_dvfs_info, list);
+-		mcupm_cpu_dvfs_info_release(info);
+-		list_del(pos);
+-	}
++	mcupm_release_clusters();
+ 	return ret;
+ }
+ 
++static void mcupm_cpufreq_remove(struct platform_device *pdev)
++{
++	cpufreq_unregister_driver(&mcupm_cpufreq_driver);
++	mcupm_release_clusters();
++	if (mcupm_csram)
++		iounmap(mcupm_csram);
++}
++
+ static const struct of_device_id mcupm_cpufreq_of_match[] = {
+ 	{ .compatible = "mediatek,mt6877-mcupm-dvfs" },
+ 	{ }
+@@ -235,6 +458,7 @@ MODULE_DEVICE_TABLE(of, mcupm_cpufreq_of_match);
+ 
+ static struct platform_driver mcupm_cpufreq_platdrv = {
+ 	.probe		= mcupm_cpufreq_probe,
++	.remove		= mcupm_cpufreq_remove,
+ 	.driver = {
+ 		.name		= "mcupm-cpufreq",
+ 		.of_match_table	= mcupm_cpufreq_of_match,
+diff --git a/drivers/soc/mediatek/mtk-mcupm.c b/drivers/soc/mediatek/mtk-mcupm.c
+old mode 100755
+new mode 100644
+index 319d9fccc..4faeefe9e
+--- a/drivers/soc/mediatek/mtk-mcupm.c
++++ b/drivers/soc/mediatek/mtk-mcupm.c
+@@ -32,6 +32,7 @@
+ #define MCUPM_MEM_RESERVED_KEY	"mediatek,reserve-memory-mcupm_share"
+ #define MCUPM_PLT_LOGGER_BUF_LEN	0x100000
+ #define MCUPM_MEM_ID_SIZE	(0x100 + MCUPM_PLT_LOGGER_BUF_LEN)
++#define MCUPM_PLT_LOG_ENABLE	0x504C5402
+ 
+ /* Ack value written back by the firmware for CH_S_PLATFORM / CH_S_FHCTL. */
+ static int mcupm_plt_ackdata;
+@@ -270,7 +271,14 @@ int mtk_mcupm_plt_init(struct platform_device *pdev)
+ 		return -ENODEV;
+ 	}
+ 	phys = rmem->base;
+-	size = rmem->size;
++
++	/*
++	 * The firmware validates the block-0 size (logger header + 1 MiB log
++	 * buffer), not the whole reserved window, and expects the tail magic at
++	 * phys + mem_sz - 4.  Passing the full window (as an earlier version
++	 * did) made the firmware reject the handshake with ack=0.
++	 */
++	size = min_t(size_t, MCUPM_MEM_ID_SIZE, rmem->size);
+ 
+ 	virt = devm_ioremap_wc(&pdev->dev, phys, size);
+ 	if (!virt) {
+@@ -278,12 +286,27 @@ int mtk_mcupm_plt_init(struct platform_device *pdev)
+ 		return -ENOMEM;
+ 	}
+ 
+-	/* magic at the head and tail, plus a small control block at the head */
+-	writel_relaxed(MCUPM_PLT_INIT, virt);
++	/* magic at the head and tail, plus the plt_ctrl block at the head */
+ 	writel_relaxed(MCUPM_PLT_INIT, virt + size - 4);
+ 	writel_relaxed(MCUPM_PLT_INIT, virt + 0x0);	/* plt_ctl.magic */
+ 	writel_relaxed(0x10, virt + 0x4);		/* plt_ctl.size */
+ 	writel_relaxed(size, virt + 0x8);		/* plt_ctl.mem_sz */
++	writel_relaxed(0x10, virt + 0xc);		/* plt_ctl.logger_ofs */
++
++	/*
++	 * Vendor also initialises the logger control block at logger_ofs
++	 * (0x10): struct log_ctrl_s { base, size, enable, info_ofs, buff_ofs,
++	 * buff_size } followed by struct buffer_info_s { r_pos, w_pos }.  The
++	 * firmware validates this region during the handshake.
++	 */
++	writel_relaxed(MCUPM_PLT_LOG_ENABLE, virt + 0x10);	/* base */
++	writel_relaxed(0x18, virt + 0x14);			/* size */
++	writel_relaxed(0, virt + 0x18);				/* enable */
++	writel_relaxed(0x18, virt + 0x1c);			/* info_ofs */
++	writel_relaxed(0x20, virt + 0x20);			/* buff_ofs */
++	writel_relaxed(MCUPM_PLT_LOGGER_BUF_LEN, virt + 0x24);	/* buff_size */
++	writel_relaxed(0, virt + 0x28);				/* buf_info.r_pos */
++	writel_relaxed(0, virt + 0x2c);				/* buf_info.w_pos */
+ 
+ 	mcupm_plt_ackdata = 0;
+ 	data.cmd = MCUPM_PLT_INIT;
+@@ -311,6 +334,17 @@ int mtk_mcupm_plt_init(struct platform_device *pdev)
+ }
+ EXPORT_SYMBOL_GPL(mtk_mcupm_plt_init);
+ 
++/*
++ * True once the platform-service handshake was accepted by the firmware.
++ * Clients that drive the firmware (cpufreq) must not start it otherwise:
++ * activating CPU DVFS before the platform service is ready hangs the SoC.
++ */
++bool mtk_mcupm_plt_ready(void)
++{
++	return mcupm_plt_ackdata != 0;
++}
++EXPORT_SYMBOL_GPL(mtk_mcupm_plt_ready);
++
+ #ifdef CONFIG_DEBUG_FS
+ #include <linux/debugfs.h>
+ #include <linux/regmap.h>
+diff --git a/include/linux/soc/mediatek/mtk-mcupm.h b/include/linux/soc/mediatek/mtk-mcupm.h
+old mode 100755
+new mode 100644
+index 9ac6a2191..fc2a5f896
+--- a/include/linux/soc/mediatek/mtk-mcupm.h
++++ b/include/linux/soc/mediatek/mtk-mcupm.h
+@@ -94,6 +94,12 @@ extern struct mtk_ipi_device mcupm_ipidev;
+ 
+ int mtk_mcupm_plt_init(struct platform_device *pdev);
+ 
++/*
++ * True once the firmware accepted the platform-service handshake.  Callers
++ * that start firmware-owned subsystems (e.g. CPU DVFS) must gate on this.
++ */
++bool mtk_mcupm_plt_ready(void);
++
+ /*
+  * Ask the MCUPM firmware to retune an ARM PLL to @dds with @postdiv.
+  * The firmware performs the actual register write; the AP never touches the
+-- 
+2.53.0
+

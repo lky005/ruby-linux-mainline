@@ -1,0 +1,42 @@
+From dbaa741aa2f9543fbaa0b74cb4b4e5a0e0407e54 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 18:45:11 +0800
+Subject: [PATCH 1/8] misc: mediatek: connectivity: wait for NVRAM in pre-cal
+
+The WiFi NVRAM blob lives on the rootfs, which the initramfs mounts
+after the built-in wlan driver probes.  wlanPreCalPwrOn() only waited
+1 s (10 x 100 ms) for NVRAM_STATE_READY, so on slower mounts the first
+pre-cal failed with ret=[1] before the deferred NVRAM loader could
+publish the blob.  Match the 120 s deferred NVRAM retry window so pre-cal
+blocks until NVRAM is ready and then calibrates successfully.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ .../connectivity/wlan_drv_gen4m/chips/common/pre_cal.c        | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/pre_cal.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/pre_cal.c
+index 4d02989ef..8fe02003d 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/pre_cal.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/pre_cal.c
+@@ -281,7 +281,7 @@ void wlanGetEpaElnaFromNvram(
+ 	uint8_t **pu1DataPointer,
+ 	uint32_t *pu4DataLen)
+ {
+-#define MAX_NVRAM_READY_COUNT 10
++#define MAX_NVRAM_READY_COUNT 1200 /* 120s: match deferred NVRAM load */
+ #define MAX_NVRAM_FEM_MAX 512
+ 
+ 	/* ePA /eLNA */
+@@ -805,7 +805,7 @@ uint32_t wlanPhyAction(IN struct ADAPTER *prAdapter)
+ int wlanPreCalPwrOn(void)
+ {
+ #define MAX_PRE_ON_COUNT 5
+-#define MAX_NVRAM_READY_COUNT 10
++#define MAX_NVRAM_READY_COUNT 1200 /* 120s: match deferred NVRAM load */
+ 
+ 	int retryCount = 0;
+ 	void *pvData = NULL;
+-- 
+2.53.0
+

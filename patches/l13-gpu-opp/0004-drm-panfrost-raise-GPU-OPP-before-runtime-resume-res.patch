@@ -1,0 +1,41 @@
+From bfb9b2768051f70635029df05e94c43e6cd5854a Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 19:38:57 +0800
+Subject: [PATCH 4/4] drm/panfrost: raise GPU OPP before runtime resume reset
+
+Resetting the GPU at the lowest OPP (385MHz/575mV) hangs the MT6877 GPU after runtime resume.  Raise the GPU to its fastest OPP before panfrost_device_reset().
+
+Safety-Review: docs/en/safety.md
+---
+ drivers/gpu/drm/panfrost/panfrost_device.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_device.c b/drivers/gpu/drm/panfrost/panfrost_device.c
+index 6318d5f3a..f678a0cbd 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_device.c
++++ b/drivers/gpu/drm/panfrost/panfrost_device.c
+@@ -6,6 +6,7 @@
+ #include <linux/reset.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_domain.h>
++#include <linux/pm_opp.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+ 
+@@ -454,6 +455,13 @@ static int panfrost_device_runtime_resume(struct device *dev)
+ 			goto err_bus_ace_clk;
+ 	}
+ 
++	/* Raise the GPU to its fastest OPP before resetting it after power-on. */
++	if (pfdev->pfdevfreq.fast_rate) {
++		ret = dev_pm_opp_set_rate(dev, pfdev->pfdevfreq.fast_rate);
++		if (ret)
++			dev_err(dev, "failed to restore fast OPP: %d\n", ret);
++	}
++
+ 	panfrost_device_reset(pfdev, true);
+ 	panfrost_devfreq_resume(pfdev);
+ 
+-- 
+2.53.0
+

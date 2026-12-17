@@ -1,0 +1,27 @@
+From 49b5c8ef1fe6866be852950b9aaaf12a58006069 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 16:22:09 +0800
+Subject: [PATCH 1/4] dt-bindings: ufs: mediatek: add MT6877 UFSHCI compatible
+
+Add mediatek,mt6877-ufshci to the MediaTek UFS binding so the MT6877 host can select SoC-specific quirks instead of falling back to the MT8183 compatible.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ Documentation/devicetree/bindings/ufs/mediatek,ufs.yaml | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/Documentation/devicetree/bindings/ufs/mediatek,ufs.yaml b/Documentation/devicetree/bindings/ufs/mediatek,ufs.yaml
+index 15c347f5e..17620569e 100644
+--- a/Documentation/devicetree/bindings/ufs/mediatek,ufs.yaml
++++ b/Documentation/devicetree/bindings/ufs/mediatek,ufs.yaml
+@@ -13,6 +13,7 @@ maintainers:
+ properties:
+   compatible:
+     enum:
++      - mediatek,mt6877-ufshci
+       - mediatek,mt8183-ufshci
+       - mediatek,mt8192-ufshci
+       - mediatek,mt8195-ufshci
+-- 
+2.53.0
+
