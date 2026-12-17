@@ -1,0 +1,293 @@
+From 32cfd0e33f385df29d0b710af001df0d16d21324 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 17:24:23 +0800
+Subject: [PATCH] clk: mediatek: add MT6877 mmsys clock gates (L4.2)
+
+Register the MT6877 mmsys gate bank (mm0 at 0x100.., mm1 at 0x1a0..) as
+the "clk-mt6877-mm" platform device created by mtk-mmsys, and switch the
+DDP components plus the DSI engine/digital clocks from clk26m to these
+gates (parent disp0_ck, 546MHz).
+
+The DSI "hs" clock deliberately stays clk26m: the mt8183 MIPI-TX PHY
+driver does not match MT6877 and must keep the PHY state programmed by the
+bootloader until the vendor PHY is ported.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ .../boot/dts/mediatek/mt6877-display.dtsi     | 24 ++---
+ drivers/clk/mediatek/Kconfig                  |  8 ++
+ drivers/clk/mediatek/Makefile                 |  1 +
+ drivers/clk/mediatek/clk-mt6877-mm.c          | 87 +++++++++++++++++++
+ .../dt-bindings/clock/mediatek,mt6877-clk.h   | 30 +++++++
+ 5 files changed, 138 insertions(+), 12 deletions(-)
+ create mode 100644 drivers/clk/mediatek/clk-mt6877-mm.c
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+index 5b73d8fef..ab2307ad1 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+@@ -19,21 +19,21 @@ mutex: mutex@14001000 {
+ 		compatible = "mediatek,mt6877-disp-mutex";
+ 		reg = <0 0x14001000 0 0x1000>;
+ 		interrupts = <GIC_SPI 297 IRQ_TYPE_LEVEL_HIGH>;
+-		clocks = <&clk26m>;
++		clocks = <&mmsys CLK_MM_DISP_MUTEX0>;
+ 	};
+ 
+ 	ovl0: ovl@14005000 {
+ 		compatible = "mediatek,mt8192-disp-ovl";
+ 		reg = <0 0x14005000 0 0x1000>;
+ 		interrupts = <GIC_SPI 299 IRQ_TYPE_LEVEL_HIGH>;
+-		clocks = <&clk26m>;
++		clocks = <&mmsys CLK_MM_DISP_OVL0>;
+ 	};
+ 
+ 	ovl0_2l: ovl@14006000 {
+ 		compatible = "mediatek,mt8192-disp-ovl-2l";
+ 		reg = <0 0x14006000 0 0x1000>;
+ 		interrupts = <GIC_SPI 300 IRQ_TYPE_LEVEL_HIGH>;
+-		clocks = <&clk26m>;
++		clocks = <&mmsys CLK_MM_DISP_OVL0_2L>;
+ 	};
+ 
+ 	rdma0: rdma@14007000 {
+@@ -41,7 +41,7 @@ rdma0: rdma@14007000 {
+ 			     "mediatek,mt8183-disp-rdma";
+ 		reg = <0 0x14007000 0 0x1000>;
+ 		interrupts = <GIC_SPI 301 IRQ_TYPE_LEVEL_HIGH>;
+-		clocks = <&clk26m>;
++		clocks = <&mmsys CLK_MM_DISP_RDMA0>;
+ 	};
+ 
+ 	color0: color@14009000 {
+@@ -49,14 +49,14 @@ color0: color@14009000 {
+ 			     "mediatek,mt8173-disp-color";
+ 		reg = <0 0x14009000 0 0x1000>;
+ 		interrupts = <GIC_SPI 303 IRQ_TYPE_LEVEL_HIGH>;
+-		clocks = <&clk26m>;
++		clocks = <&mmsys CLK_MM_DISP_COLOR0>;
+ 	};
+ 
+ 	ccorr0: ccorr@1400b000 {
+ 		compatible = "mediatek,mt8192-disp-ccorr";
+ 		reg = <0 0x1400b000 0 0x1000>;
+ 		interrupts = <GIC_SPI 304 IRQ_TYPE_LEVEL_HIGH>;
+-		clocks = <&clk26m>;
++		clocks = <&mmsys CLK_MM_DISP_CCORR0>;
+ 	};
+ 
+ 	aal0: aal@1400c000 {
+@@ -64,7 +64,7 @@ aal0: aal@1400c000 {
+ 			     "mediatek,mt8183-disp-aal";
+ 		reg = <0 0x1400c000 0 0x1000>;
+ 		interrupts = <GIC_SPI 306 IRQ_TYPE_LEVEL_HIGH>;
+-		clocks = <&clk26m>;
++		clocks = <&mmsys CLK_MM_DISP_AAL0>;
+ 	};
+ 
+ 	gamma0: gamma@1400d000 {
+@@ -72,14 +72,14 @@ gamma0: gamma@1400d000 {
+ 			     "mediatek,mt8183-disp-gamma";
+ 		reg = <0 0x1400d000 0 0x1000>;
+ 		interrupts = <GIC_SPI 307 IRQ_TYPE_LEVEL_HIGH>;
+-		clocks = <&clk26m>;
++		clocks = <&mmsys CLK_MM_DISP_GAMMA0>;
+ 	};
+ 
+ 	postmask0: postmask@1400e000 {
+ 		compatible = "mediatek,mt8192-disp-postmask";
+ 		reg = <0 0x1400e000 0 0x1000>;
+ 		interrupts = <GIC_SPI 308 IRQ_TYPE_LEVEL_HIGH>;
+-		clocks = <&clk26m>;
++		clocks = <&mmsys CLK_MM_DISP_POSTMASK0>;
+ 	};
+ 
+ 	dither0: dither@1400f000 {
+@@ -87,14 +87,14 @@ dither0: dither@1400f000 {
+ 			     "mediatek,mt8183-disp-dither";
+ 		reg = <0 0x1400f000 0 0x1000>;
+ 		interrupts = <GIC_SPI 309 IRQ_TYPE_LEVEL_HIGH>;
+-		clocks = <&clk26m>;
++		clocks = <&mmsys CLK_MM_DISP_DITHER0>;
+ 	};
+ 
+ 	dsc0: dsc@14012000 {
+ 		compatible = "mediatek,mt6877-disp-dsc";
+ 		reg = <0 0x14012000 0 0x1000>;
+ 		interrupts = <GIC_SPI 312 IRQ_TYPE_LEVEL_HIGH>;
+-		clocks = <&clk26m>;
++		clocks = <&mmsys CLK_MM_DISP_DSC_WRAP>;
+ 	};
+ 
+ 	mipi_tx0: mipi-tx@11e50000 {
+@@ -110,7 +110,7 @@ dsi: dsi-controller@14013000 {
+ 		compatible = "mediatek,mt6877-dsi";
+ 		reg = <0 0x14013000 0 0x1000>;
+ 		interrupts = <GIC_SPI 313 IRQ_TYPE_LEVEL_HIGH>;
+-		clocks = <&clk26m>, <&clk26m>, <&clk26m>;
++		clocks = <&mmsys CLK_MM_DSI0>, <&mmsys CLK_MM_DSI0_DSI_CK_DOMAIN>, <&clk26m>;
+ 		clock-names = "engine", "digital", "hs";
+ 		phys = <&mipi_tx0>;
+ 		phy-names = "dphy";
+diff --git a/drivers/clk/mediatek/Kconfig b/drivers/clk/mediatek/Kconfig
+index a71203319..10f72095f 100644
+--- a/drivers/clk/mediatek/Kconfig
++++ b/drivers/clk/mediatek/Kconfig
+@@ -1173,4 +1173,12 @@ config COMMON_CLK_MT6877_MFGCFG
+ 	  This driver supports the MediaTek MT6877 mfgcfg (GPU BG3D)
+ 	  clock gate.
+ 
++config COMMON_CLK_MT6877_MM
++	tristate "Clock driver for MediaTek MT6877 mm"
++	depends on COMMON_CLK_MT6877
++	default COMMON_CLK_MT6877
++	help
++	  This driver supports the MediaTek MT6877 mm display
++	  (mmsys) clock gates.
++
+ endmenu
+diff --git a/drivers/clk/mediatek/Makefile b/drivers/clk/mediatek/Makefile
+index ffb0fc6a1..b3c1534a8 100644
+--- a/drivers/clk/mediatek/Makefile
++++ b/drivers/clk/mediatek/Makefile
+@@ -176,3 +176,4 @@ obj-$(CONFIG_COMMON_CLK_MT8516_AUDSYS) += clk-mt8516-aud.o
+ obj-$(CONFIG_COMMON_CLK_MT6877)		+= clk-mt6877-apmixedsys.o clk-mt6877-topckgen.o clk-mt6877-infra_ao.o
+ obj-$(CONFIG_COMMON_CLK_MT6877_IMP_IIC_WRAP)	+= clk-mt6877-imp_iic_wrap.o
+ obj-$(CONFIG_COMMON_CLK_MT6877_MFGCFG)		+= clk-mt6877-mfgcfg.o
++obj-$(CONFIG_COMMON_CLK_MT6877_MM)		+= clk-mt6877-mm.o
+diff --git a/drivers/clk/mediatek/clk-mt6877-mm.c b/drivers/clk/mediatek/clk-mt6877-mm.c
+new file mode 100644
+index 000000000..1825715c0
+--- /dev/null
++++ b/drivers/clk/mediatek/clk-mt6877-mm.c
+@@ -0,0 +1,87 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Copyright (c) 2019 MediaTek Inc.
++ */
++
++#include <linux/clk-provider.h>
++#include <linux/platform_device.h>
++
++#include "clk-mtk.h"
++#include "clk-gate.h"
++
++#include <dt-bindings/clock/mediatek,mt6877-clk.h>
++
++static const struct mtk_gate_regs mm0_cg_regs = {
++	.set_ofs = 0x104,
++	.clr_ofs = 0x108,
++	.sta_ofs = 0x100,
++};
++
++static const struct mtk_gate_regs mm1_cg_regs = {
++	.set_ofs = 0x1a4,
++	.clr_ofs = 0x1a8,
++	.sta_ofs = 0x1a0,
++};
++
++#define GATE_MM0(_id, _name, _parent, _shift)			\
++	GATE_MTK(_id, _name, _parent, &mm0_cg_regs, _shift,	\
++		&mtk_clk_gate_ops_setclr)
++
++#define GATE_MM1(_id, _name, _parent, _shift)			\
++	GATE_MTK(_id, _name, _parent, &mm1_cg_regs, _shift,	\
++		&mtk_clk_gate_ops_setclr)
++
++static const struct mtk_gate mm_clks[] = {
++	/* MM0 */
++	GATE_MM0(CLK_MM_DISP_MUTEX0, "mm_disp_mutex0", "disp0_ck", 0),
++	GATE_MM0(CLK_MM_APB_BUS, "mm_apb_bus", "disp0_ck", 1),
++	GATE_MM0(CLK_MM_DISP_OVL0, "mm_disp_ovl0", "disp0_ck", 2),
++	GATE_MM0(CLK_MM_DISP_RDMA0, "mm_disp_rdma0", "disp0_ck", 3),
++	GATE_MM0(CLK_MM_DISP_OVL0_2L, "mm_disp_ovl0_2l", "disp0_ck", 4),
++	GATE_MM0(CLK_MM_DISP_WDMA0, "mm_disp_wdma0", "disp0_ck", 5),
++	GATE_MM0(CLK_MM_DISP_CCORR1, "mm_disp_ccorr1", "disp0_ck", 6),
++	GATE_MM0(CLK_MM_DISP_RSZ0, "mm_disp_rsz0", "disp0_ck", 7),
++	GATE_MM0(CLK_MM_DISP_AAL0, "mm_disp_aal0", "disp0_ck", 8),
++	GATE_MM0(CLK_MM_DISP_CCORR0, "mm_disp_ccorr0", "disp0_ck", 9),
++	GATE_MM0(CLK_MM_DISP_COLOR0, "mm_disp_color0", "disp0_ck", 10),
++	GATE_MM0(CLK_MM_SMI_INFRA, "mm_smi_infra", "disp0_ck", 11),
++	GATE_MM0(CLK_MM_DISP_GAMMA0, "mm_disp_gamma0", "disp0_ck", 13),
++	GATE_MM0(CLK_MM_DISP_POSTMASK0, "mm_disp_postmask0", "disp0_ck", 14),
++	GATE_MM0(CLK_MM_DISP_SPR0, "mm_disp_spr0", "disp0_ck", 15),
++	GATE_MM0(CLK_MM_DISP_DITHER0, "mm_disp_dither0", "disp0_ck", 16),
++	GATE_MM0(CLK_MM_SMI_COMMON, "mm_smi_common", "disp0_ck", 17),
++	GATE_MM0(CLK_MM_DISP_CM0, "mm_disp_cm0", "disp0_ck", 18),
++	GATE_MM0(CLK_MM_DSI0, "mm_dsi0", "disp0_ck", 19),
++	GATE_MM0(CLK_MM_SMI_GALS, "mm_smi_gals", "disp0_ck", 22),
++	GATE_MM0(CLK_MM_DISP_DSC_WRAP, "mm_disp_dsc_wrap", "disp0_ck", 23),
++	GATE_MM0(CLK_MM_SMI_IOMMU, "mm_smi_iommu", "disp0_ck", 24),
++	GATE_MM0(CLK_MM_DISP_OVL1_2L, "mm_disp_ovl1_2l", "disp0_ck", 25),
++	GATE_MM0(CLK_MM_DISP_UFBC_WDMA0, "mm_disp_ufbc_wdma0", "disp0_ck", 26),
++	/* MM1 */
++	GATE_MM1(CLK_MM_DSI0_DSI_CK_DOMAIN, "mm_dsi0_dsi_domain", "disp0_ck", 0),
++	GATE_MM1(CLK_MM_DISP_26M, "mm_disp_26m_ck", "disp0_ck", 10),
++};
++
++static const struct mtk_clk_desc mm_desc = {
++	.clks = mm_clks,
++	.num_clks = ARRAY_SIZE(mm_clks),
++};
++
++static const struct platform_device_id clk_mt6877_mm_id_table[] = {
++	{ .name = "clk-mt6877-mm", .driver_data = (kernel_ulong_t)&mm_desc },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(platform, clk_mt6877_mm_id_table);
++
++static struct platform_driver clk_mt6877_mm_drv = {
++	.probe = mtk_clk_pdev_probe,
++	.remove = mtk_clk_pdev_remove,
++	.driver = {
++		.name = "clk-mt6877-mm",
++	},
++	.id_table = clk_mt6877_mm_id_table,
++};
++module_platform_driver(clk_mt6877_mm_drv);
++
++MODULE_DESCRIPTION("MediaTek MT6877 MultiMedia clocks driver");
++MODULE_LICENSE("GPL");
+\ No newline at end of file
+diff --git a/include/dt-bindings/clock/mediatek,mt6877-clk.h b/include/dt-bindings/clock/mediatek,mt6877-clk.h
+index 00d8d3bd7..465800962 100644
+--- a/include/dt-bindings/clock/mediatek,mt6877-clk.h
++++ b/include/dt-bindings/clock/mediatek,mt6877-clk.h
+@@ -345,4 +345,34 @@
+ #define CLK_ETH_GP1_EN			2
+ #define CLK_ETH_WOCPU0_EN		3
+ 
++
++/* MM (display) clock gates */
++#define CLK_MM_DISP_MUTEX0               0
++#define CLK_MM_APB_BUS                   1
++#define CLK_MM_DISP_OVL0                 2
++#define CLK_MM_DISP_RDMA0                3
++#define CLK_MM_DISP_OVL0_2L              4
++#define CLK_MM_DISP_WDMA0                5
++#define CLK_MM_DISP_CCORR1               6
++#define CLK_MM_DISP_RSZ0                 7
++#define CLK_MM_DISP_AAL0                 8
++#define CLK_MM_DISP_CCORR0               9
++#define CLK_MM_DISP_COLOR0               10
++#define CLK_MM_SMI_INFRA                 11
++#define CLK_MM_DISP_GAMMA0               12
++#define CLK_MM_DISP_POSTMASK0            13
++#define CLK_MM_DISP_SPR0                 14
++#define CLK_MM_DISP_DITHER0              15
++#define CLK_MM_SMI_COMMON                16
++#define CLK_MM_DISP_CM0                  17
++#define CLK_MM_DSI0                      18
++#define CLK_MM_SMI_GALS                  19
++#define CLK_MM_DISP_DSC_WRAP             20
++#define CLK_MM_SMI_IOMMU                 21
++#define CLK_MM_DISP_OVL1_2L              22
++#define CLK_MM_DISP_UFBC_WDMA0           23
++#define CLK_MM_DSI0_DSI_CK_DOMAIN        24
++#define CLK_MM_DISP_26M                  25
++#define CLK_MM_NR_CLK                    26
++
+ #endif /* _DT_BINDINGS_CLK_MT6877_H */
+-- 
+2.53.0
+

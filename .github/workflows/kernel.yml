@@ -1,0 +1,69 @@
+name: kernel
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'patches/**'
+      - 'tools/kernel/**'
+      - '.github/workflows/kernel.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential gcc-aarch64-linux-gnu device-tree-compiler \
+            bc bison flex libssl-dev libelf-dev \
+            python3 python3-pip cpio rsync kmod git curl
+
+      - name: Fetch Linux v7.3.7
+        run: |
+          git clone --depth 1 --branch v7.3.7 --single-branch \
+            https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git linux
+
+      - name: Apply patch series in order
+        run: |
+          cd linux
+          count=0
+          while IFS= read -r rel; do
+            [ -z "$rel" ] && continue
+            count=$((count + 1))
+            echo "[$count] $rel"
+            git apply --whitespace=nowarn "../patches/$rel"
+          done < ../patches/series.order
+          echo "applied $count patches"
+
+      - name: Configure kernel
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/build"
+          cd linux
+          ./scripts/kconfig/merge_config.sh -m -O "$GITHUB_WORKSPACE/build" \
+            arch/arm64/configs/defconfig "$GITHUB_WORKSPACE/tools/kernel/ruby.config"
+          make O="$GITHUB_WORKSPACE/build" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+      - name: Build Image and ruby DTB
+        run: |
+          cd linux
+          make O="$GITHUB_WORKSPACE/build" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            -j"$(nproc)" Image
+          make O="$GITHUB_WORKSPACE/build" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            -j"$(nproc)" DTC_FLAGS="-@" mediatek/mt6877-xiaomi-ruby.dtb
+          ls -l "$GITHUB_WORKSPACE/build/arch/arm64/boot/Image" \
+                "$GITHUB_WORKSPACE/build/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dtb"
+          sha256sum "$GITHUB_WORKSPACE/build/arch/arm64/boot/Image" \
+                    "$GITHUB_WORKSPACE/build/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dtb"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruby-kernel-v7.3.7
+          path: |
+            build/arch/arm64/boot/Image
+            build/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dtb

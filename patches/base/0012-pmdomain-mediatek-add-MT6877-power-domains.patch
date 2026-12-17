@@ -1,0 +1,261 @@
+From 4915b1efe7bc60c1af36c10e81b1699904c1af42 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 09:42:54 +0800
+Subject: [PATCH] pmdomain: mediatek: add MT6877 power domains
+
+---
+ .../mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi | 53 -----------
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi      | 53 +++++++++++
+ drivers/pmdomain/mediatek/mt6877-pm-domains.h | 88 +++++++++++++++++++
+ drivers/pmdomain/mediatek/mtk-pm-domains.c    |  5 ++
+ 4 files changed, 146 insertions(+), 53 deletions(-)
+ create mode 100644 drivers/pmdomain/mediatek/mt6877-pm-domains.h
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+index ab679a3c2..8890e2f86 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+@@ -479,59 +479,6 @@ scp_infra@10001000 {
+ 		reg = <0x00 0x10001000 0x00 0x1000>;
+ 	};
+ 
+-	power-controller@10006000 {
+-		status = "disabled";
+-		compatible = "mediatek,mt6877-scpsys", "syscon", "simple-mfd";
+-		reg = <0x00 0x10006000 0x00 0x1000 0x00 0x10001000 0x00 0x1000 0x00 0x1020e000 0x00 0x1000 0x00 0x10215000 0x00 0x1000>;
+-		#clock-cells = <0x01>;
+-
+-		power-controller {
+-			compatible = "mediatek,mt6877-power-controller";
+-			#power-domain-cells = <0x01>;
+-			#address-cells = <0x01>;
+-			#size-cells = <0x00>;
+-
+-			power-domain@0 {
+-				reg = <0x00>;
+-				#power-domain-cells = <0x00>;
+-			};
+-
+-			power-domain@1 {
+-				reg = <0x01>;
+-				#power-domain-cells = <0x00>;
+-			};
+-
+-			power-domain@2 {
+-				reg = <0x02>;
+-				#power-domain-cells = <0x00>;
+-			};
+-
+-			power-domain@3 {
+-				reg = <0x03>;
+-				#power-domain-cells = <0x00>;
+-			};
+-
+-			power-domain@4 {
+-				reg = <0x04>;
+-				#power-domain-cells = <0x00>;
+-			};
+-
+-			power-domain@5 {
+-				reg = <0x05>;
+-				#power-domain-cells = <0x00>;
+-			};
+-		};
+-
+-		mfg-domain-supply {
+-			compatible = "regulator-fixed";
+-			regulator-name = "mfg-domain-dummy";
+-			regulator-min-microvolt = <0xb71b0>;
+-			regulator-max-microvolt = <0xb71b0>;
+-			regulator-always-on;
+-			regulator-boot-on;
+-		};
+-	};
+-
+ 	subpmic_pmu_eint: subpmic_pmu_eint {
+ 		status = "disabled";
+ 	};
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index 8b1ce0483..37c754a6a 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -253,6 +253,59 @@ ufshci: ufs@11270000 {
+ 		};
+ 	};
+ 
++	scpsys: power-controller@10006000 {
++		compatible = "mediatek,mt6877-scpsys", "syscon", "simple-mfd";
++		reg = <0 0x10006000 0 0x1000>;
++		#clock-cells = <1>;
++
++		power-controller {
++			compatible = "mediatek,mt6877-power-controller";
++			#power-domain-cells = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			power-domain@0 {
++				reg = <0>;
++				#power-domain-cells = <0>;
++				domain-supply = <&mfg_domain_supply>;
++			};
++
++			power-domain@1 {
++				reg = <1>;
++				#power-domain-cells = <0>;
++			};
++
++			power-domain@2 {
++				reg = <2>;
++				#power-domain-cells = <0>;
++			};
++
++			power-domain@3 {
++				reg = <3>;
++				#power-domain-cells = <0>;
++			};
++
++			power-domain@4 {
++				reg = <4>;
++				#power-domain-cells = <0>;
++			};
++
++			power-domain@5 {
++				reg = <5>;
++				#power-domain-cells = <0>;
++			};
++		};
++
++		mfg_domain_supply: mfg-domain-supply {
++			compatible = "regulator-fixed";
++			regulator-name = "mfg-domain-dummy";
++			regulator-min-microvolt = <750000>;
++			regulator-max-microvolt = <750000>;
++			regulator-always-on;
++			regulator-boot-on;
++		};
++	};
++
+ 	pio: pinctrl {
+ 		compatible = "mediatek,mt6877-pinctrl";
+ 		reg = <0 0x10005000 0 0x1000>,
+diff --git a/drivers/pmdomain/mediatek/mt6877-pm-domains.h b/drivers/pmdomain/mediatek/mt6877-pm-domains.h
+new file mode 100644
+index 000000000..ee36721f5
+--- /dev/null
++++ b/drivers/pmdomain/mediatek/mt6877-pm-domains.h
+@@ -0,0 +1,88 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#ifndef __SOC_MEDIATEK_MT6877_PM_DOMAINS_H
++#define __SOC_MEDIATEK_MT6877_PM_DOMAINS_H
++
++#include "mtk-pm-domains.h"
++
++/*
++ * MT6877 power domain support
++ *
++ * The GPU lives in MFG0..MFG5.  Register layout is taken from the vendor
++ * clk-mt6877-pg.c: MFG0_PWR_CON = SPM+0x0e80 ... MFG5 = SPM+0x0e94,
++ * status in XPU_PWR_STATUS (SPM+0x0ef8) / 2nd (SPM+0x0efc), bits 0..5.
++ */
++enum {
++	MT6877_POWER_DOMAIN_MFG0,
++	MT6877_POWER_DOMAIN_MFG1,
++	MT6877_POWER_DOMAIN_MFG2,
++	MT6877_POWER_DOMAIN_MFG3,
++	MT6877_POWER_DOMAIN_MFG4,
++	MT6877_POWER_DOMAIN_MFG5,
++	MT6877_POWER_DOMAIN_NR,
++};
++
++static const struct scpsys_domain_data scpsys_domain_data_mt6877[] = {
++	[MT6877_POWER_DOMAIN_MFG0] = {
++		.name = "mfg0",
++		.sta_mask = BIT(0),
++		.ctl_offs = 0x0e80,
++		.pwr_sta_offs = 0x0ef8,
++		.pwr_sta2nd_offs = 0x0efc,
++		.sram_pdn_bits = GENMASK(8, 8),
++		.sram_pdn_ack_bits = GENMASK(12, 12),
++		.caps = MTK_SCPD_DOMAIN_SUPPLY,
++	},
++	[MT6877_POWER_DOMAIN_MFG1] = {
++		.name = "mfg1",
++		.sta_mask = BIT(1),
++		.ctl_offs = 0x0e84,
++		.pwr_sta_offs = 0x0ef8,
++		.pwr_sta2nd_offs = 0x0efc,
++		.sram_pdn_bits = GENMASK(8, 8),
++		.sram_pdn_ack_bits = GENMASK(12, 12),
++	},
++	[MT6877_POWER_DOMAIN_MFG2] = {
++		.name = "mfg2",
++		.sta_mask = BIT(2),
++		.ctl_offs = 0x0e88,
++		.pwr_sta_offs = 0x0ef8,
++		.pwr_sta2nd_offs = 0x0efc,
++		.sram_pdn_bits = GENMASK(8, 8),
++		.sram_pdn_ack_bits = GENMASK(12, 12),
++	},
++	[MT6877_POWER_DOMAIN_MFG3] = {
++		.name = "mfg3",
++		.sta_mask = BIT(3),
++		.ctl_offs = 0x0e8c,
++		.pwr_sta_offs = 0x0ef8,
++		.pwr_sta2nd_offs = 0x0efc,
++		.sram_pdn_bits = GENMASK(8, 8),
++		.sram_pdn_ack_bits = GENMASK(12, 12),
++	},
++	[MT6877_POWER_DOMAIN_MFG4] = {
++		.name = "mfg4",
++		.sta_mask = BIT(4),
++		.ctl_offs = 0x0e90,
++		.pwr_sta_offs = 0x0ef8,
++		.pwr_sta2nd_offs = 0x0efc,
++		.sram_pdn_bits = GENMASK(8, 8),
++		.sram_pdn_ack_bits = GENMASK(12, 12),
++	},
++	[MT6877_POWER_DOMAIN_MFG5] = {
++		.name = "mfg5",
++		.sta_mask = BIT(5),
++		.ctl_offs = 0x0e94,
++		.pwr_sta_offs = 0x0ef8,
++		.pwr_sta2nd_offs = 0x0efc,
++		.sram_pdn_bits = GENMASK(8, 8),
++		.sram_pdn_ack_bits = GENMASK(12, 12),
++	},
++};
++
++static const struct scpsys_soc_data mt6877_scpsys_data = {
++	.domains_data = scpsys_domain_data_mt6877,
++	.num_domains = ARRAY_SIZE(scpsys_domain_data_mt6877),
++};
++
++#endif /* __SOC_MEDIATEK_MT6877_PM_DOMAINS_H */
+diff --git a/drivers/pmdomain/mediatek/mtk-pm-domains.c b/drivers/pmdomain/mediatek/mtk-pm-domains.c
+index f0fa79e01..c8b3dd7d3 100644
+--- a/drivers/pmdomain/mediatek/mtk-pm-domains.c
++++ b/drivers/pmdomain/mediatek/mtk-pm-domains.c
+@@ -21,6 +21,7 @@
+ #include "mt6735-pm-domains.h"
+ #include "mt6795-pm-domains.h"
+ #include "mt6858-pm-domains.h"
++#include "mt6877-pm-domains.h"
+ #include "mt6893-pm-domains.h"
+ #include "mt8167-pm-domains.h"
+ #include "mt8173-pm-domains.h"
+@@ -1317,6 +1318,10 @@ static const struct of_device_id scpsys_of_match[] = {
+ 		.compatible = "mediatek,mt8188-power-controller",
+ 		.data = &mt8188_scpsys_data,
+ 	},
++	{
++		.compatible = "mediatek,mt6877-power-controller",
++		.data = &mt6877_scpsys_data,
++	},
+ 	{
+ 		.compatible = "mediatek,mt8189-power-controller",
+ 		.data = &mt8189_scpsys_data,
+-- 
+2.53.0
+

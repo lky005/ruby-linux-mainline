@@ -1,0 +1,75 @@
+From 8181f45a6ec52981f9c8bc536a4617a4460f882c Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 03:53:29 +0800
+Subject: [PATCH] input: keys: add the ruby volume keys
+
+Volume up is wired to the MT6359 home key input (TOPSTATUS bit 3) and
+volume down to the SoC keypad at KP_MEM1 bit 0 (row 0, column 0).
+
+The KPD node keeps the LK path/label and is promoted to the mainline
+mt6779-keypad.  The matrix is declared 1x3 because matrix_keypad sizes
+the keymap as rows << order(cols), which cannot hold the three cells of
+a single entry at 1x1.  The keypad pinmux and scan enable stay as the
+LK bootloader configured them (pinctrl-mt6877 has no KPCOL function).
+
+Tested on ruby: evtest reports KEY_VOLUMEUP on mtk-pmic-keys and
+KEY_VOLUMEDOWN on mt6779-keypad; KEY_POWER is unchanged.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+
+ .../dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi   |  4 ++++
+ arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts | 21 +++++++++++++++++++++
+ 2 files changed, 25 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+index d0d5145b0..2ff1ba9a2 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+@@ -767,6 +767,10 @@ pwrkey {
+ 					linux,keycodes = <KEY_POWER>;
+ 					wakeup-source;
+ 				};
++
++				homekey {
++					linux,keycodes = <KEY_VOLUMEUP>;
++				};
+ 			};
+ 
+ 			pmic_efuse {
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index 3b6d1a49e..b371188d3 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -11,6 +11,7 @@
+ #include <dt-bindings/interrupt-controller/irq.h>
+ #include <dt-bindings/pinctrl/mt6877-pinfunc.h>
+ #include <dt-bindings/thermal/mediatek,lvts-thermal.h>
++#include <dt-bindings/input/linux-event-codes.h>
+ 
+ #include "mt6877.dtsi"
+ #include "mt6877-display.dtsi"
+@@ -302,3 +303,23 @@ md2-thermal {
+ 		};
+ 	};
+ };
++
++/*
++ * Volume keys: the up key is wired to the MT6359 home key input, the down
++ * key to the SoC keypad (KP_MEM1 bit 0 => row 0, column 0).  The keypad
++ * pinmux and scan selection are left as the LK bootloader configured them.
++ * The matrix is declared 1x3 because matrix_keypad needs rows << order(cols)
++ * to cover the three cells of the single keymap entry.
++ */
++&keypad {
++	compatible = "mediatek,mt6779-keypad";
++	/delete-property/ mediatek,boot_mode;
++	interrupts = <GIC_SPI 106 IRQ_TYPE_EDGE_RISING>;
++	clocks = <&clk26m>;
++	clock-names = "kpd";
++	keypad,num-rows = <1>;
++	keypad,num-columns = <3>;
++	linux,keymap = <0 0 KEY_VOLUMEDOWN>;
++	debounce-delay-ms = <16>;
++	status = "okay";
++};

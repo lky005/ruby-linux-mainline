@@ -17,7 +17,7 @@ Verified on one reference device with Linux 7.3.7. Compatibility boundaries and 
 | Display | Verified | DSI/DSC panel at 60/120 Hz, GCE, backlight, display IOMMU/SMI, DISP power domain |
 | GPU | Verified | Panfrost Mali-G68, MFG PLL/clocks, devfreq 385/670/890/950 MHz, GPU OPP voltage with per-device EEMGPU calibration |
 | Input | Verified | Goodix GT9916R touch, volume keys, power key |
-| Connectivity | Verified | Wi-Fi 2.4/5 GHz (single STA, CN regulatory), Bluetooth HCI up and scan |
+| Connectivity | Verified in local private build only | Wi-Fi 2.4/5 GHz (single STA, CN regulatory) and Bluetooth HCI verified in a local private build; the vendor connectivity G0 stack is not included in this public repository (see [compatibility.md](docs/en/compatibility.md)) |
 | Power and battery | Verified | MT6360 charger (read-only), TI BQ28Z610 battery gauge and temperature |
 | Thermal | Verified | LVTS zones and hardware protection, CPU/GPU passive trips and cooling maps |
 | CPU DVFS | Verified | MCUPM-managed little/big cluster DVFS with schedutil and capacity-dmips |
@@ -30,12 +30,13 @@ Verified on one reference device with Linux 7.3.7. Compatibility boundaries and 
 
 | Path | Contents |
 |---|---|
-| `patches/` | Kernel patch series grouped by topic, based on Linux 7.3.7 |
+| `patches/` | Kernel patch series grouped by topic, based on Linux 7.3.7; apply in `patches/series.order` order |
 | `tools/kernel/` | Config fragment, device-tree fragments, safety path list, gate scripts |
 | `tools/rootfs/` | Rootfs build scripts, overlay files, EGL shim, package list |
 | `tools/wsl/` | Curated build, pack, apply and verification scripts |
 | `tools/win/` | Fastboot flash and Android revert helpers |
 | `docs/` | Concise bilingual documentation (`en/` and `zh-CN/`) |
+| `.github/workflows/` | CI: kernel build on `ubuntu-26.04` (x64 cross) and Mesa build on `ubuntu-26.04-arm` |
 | `LICENSE` | GPL-2.0-only |
 
 ## Build and flash

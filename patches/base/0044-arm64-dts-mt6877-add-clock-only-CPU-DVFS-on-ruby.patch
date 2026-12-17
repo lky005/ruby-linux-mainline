@@ -1,0 +1,390 @@
+From 71f31201ba4d6e96ecb71ff5376148c2e2d1a902 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 05:43:17 +0800
+Subject: [PATCH] arm64: dts: mt6877: add clock-only CPU DVFS on ruby
+
+Add the MCUCFG CPU clock muxes (CKDIV1[10:9]: CLKSQ/ARMPLL/MAINPLL/
+UNIVPLL) as a small clock provider and wire both clusters to
+mediatek-cpufreq with OPP tables.  The little cluster scales
+500..1800 MHz at a fixed 1000 mV; the big cluster stays at the LK
+parking point (650 MHz @ 650 mV), so no regulator voltage write is
+performed.
+
+Block cpufreq-dt from claiming the policies so the dedicated
+mediatek-cpufreq driver owns them (same pattern as mt8183/mt8186).
+
+Tested on ruby: both policies register under mtk-cpufreq, the little
+cluster switches 500<->1800 MHz, a 10 s pinned stress run is stable,
+the big cluster remains at 650 MHz, no PMIC writes and tainted=0.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  |  24 ++++
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi      |  68 +++++++++++
+ drivers/clk/mediatek/Kconfig                  |   8 ++
+ drivers/clk/mediatek/Makefile                 |   1 +
+ drivers/clk/mediatek/clk-mt6877-mcucfg.c      | 107 ++++++++++++++++++
+ drivers/cpufreq/cpufreq-dt-platdev.c          |   1 +
+ drivers/cpufreq/mediatek-cpufreq.c            |  11 ++
+ 7 files changed, 220 insertions(+)
+ create mode 100644 drivers/clk/mediatek/clk-mt6877-mcucfg.c
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index 26f8f25b5..9e10f6ea5 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -24,6 +24,23 @@ aliases {
+ 		serial0 = &uart0;
+ 	};
+ 
++
++	vproc_ll_stub: regulator-vproc-ll {
++		compatible = "regulator-fixed";
++		regulator-name = "vproc-ll-stub";
++		regulator-min-microvolt = <1000000>;
++		regulator-max-microvolt = <1000000>;
++		regulator-always-on;
++	};
++
++	vproc_l_stub: regulator-vproc-l {
++		compatible = "regulator-fixed";
++		regulator-name = "vproc-l-stub";
++		regulator-min-microvolt = <650000>;
++		regulator-max-microvolt = <650000>;
++		regulator-always-on;
++	};
++
+ 	chosen {
+ 		bootargs = "console=tty0";
+ 		stdout-path = "serial0:921600n8";
+@@ -365,3 +382,10 @@ &keypad {
+ 	debounce-delay-ms = <16>;
+ 	status = "okay";
+ };
++
++/* L13-B0: CPU clock muxes for software DVFS (clock-only stage). */
++&{/mcucfg1@0c530000} {
++	compatible = "mediatek,mt6877-mcucfg";
++	status = "okay";
++	#clock-cells = <1>;
++};
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index 6ce4379ff..2c7eeed9e 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -24,6 +24,34 @@ psci {
+ 		method = "smc";
+ 	};
+ 
++	cluster0_opp: opp-table-cluster0 {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		opp-500000000   { opp-hz = /bits/ 64 <500000000>;   opp-microvolt = <1000000>; };
++		opp-650000000   { opp-hz = /bits/ 64 <650000000>;   opp-microvolt = <1000000>; };
++		opp-740000000   { opp-hz = /bits/ 64 <740000000>;   opp-microvolt = <1000000>; };
++		opp-900000000   { opp-hz = /bits/ 64 <900000000>;   opp-microvolt = <1000000>; };
++		opp-980000000   { opp-hz = /bits/ 64 <980000000>;   opp-microvolt = <1000000>; };
++		opp-1053000000  { opp-hz = /bits/ 64 <1053000000>;  opp-microvolt = <1000000>; };
++		opp-1150000000  { opp-hz = /bits/ 64 <1150000000>;  opp-microvolt = <1000000>; };
++		opp-1260000000  { opp-hz = /bits/ 64 <1260000000>;  opp-microvolt = <1000000>; };
++		opp-1310000000  { opp-hz = /bits/ 64 <1310000000>;  opp-microvolt = <1000000>; };
++		opp-1407000000  { opp-hz = /bits/ 64 <1407000000>;  opp-microvolt = <1000000>; };
++		opp-1503000000  { opp-hz = /bits/ 64 <1503000000>;  opp-microvolt = <1000000>; };
++		opp-1600000000  { opp-hz = /bits/ 64 <1600000000>;  opp-microvolt = <1000000>; };
++		opp-1703000000  { opp-hz = /bits/ 64 <1703000000>;  opp-microvolt = <1000000>; };
++		opp-1800000000  { opp-hz = /bits/ 64 <1800000000>;  opp-microvolt = <1000000>; };
++	};
++
++	/* B0: big cluster is pinned at the LK parking point (no voltage work) */
++	cluster1_opp: opp-table-cluster1 {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		opp-650000000 { opp-hz = /bits/ 64 <650000000>; opp-microvolt = <650000>; };
++	};
++
+ 	cpus {
+ 		#address-cells = <1>;
+ 		#size-cells = <0>;
+@@ -33,6 +61,11 @@ cpu0: cpu@0 {
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x0>;
+ 			enable-method = "psci";
++			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
++			clock-names = "cpu", "intermediate";
++			operating-points-v2 = <&cluster0_opp>;
++			proc-supply = <&vproc_ll_stub>;
++			capacity-dmips-mhz = <380>;
+ 		};
+ 
+ 		cpu1: cpu@100 {
+@@ -40,6 +73,11 @@ cpu1: cpu@100 {
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x100>;
+ 			enable-method = "psci";
++			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
++			clock-names = "cpu", "intermediate";
++			operating-points-v2 = <&cluster0_opp>;
++			proc-supply = <&vproc_ll_stub>;
++			capacity-dmips-mhz = <380>;
+ 		};
+ 
+ 		cpu2: cpu@200 {
+@@ -47,6 +85,11 @@ cpu2: cpu@200 {
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x200>;
+ 			enable-method = "psci";
++			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
++			clock-names = "cpu", "intermediate";
++			operating-points-v2 = <&cluster0_opp>;
++			proc-supply = <&vproc_ll_stub>;
++			capacity-dmips-mhz = <380>;
+ 		};
+ 
+ 		cpu3: cpu@300 {
+@@ -54,6 +97,11 @@ cpu3: cpu@300 {
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x300>;
+ 			enable-method = "psci";
++			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
++			clock-names = "cpu", "intermediate";
++			operating-points-v2 = <&cluster0_opp>;
++			proc-supply = <&vproc_ll_stub>;
++			capacity-dmips-mhz = <380>;
+ 		};
+ 
+ 		cpu4: cpu@400 {
+@@ -61,6 +109,11 @@ cpu4: cpu@400 {
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x400>;
+ 			enable-method = "psci";
++			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
++			clock-names = "cpu", "intermediate";
++			operating-points-v2 = <&cluster0_opp>;
++			proc-supply = <&vproc_ll_stub>;
++			capacity-dmips-mhz = <380>;
+ 		};
+ 
+ 		cpu5: cpu@500 {
+@@ -68,6 +121,11 @@ cpu5: cpu@500 {
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x500>;
+ 			enable-method = "psci";
++			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
++			clock-names = "cpu", "intermediate";
++			operating-points-v2 = <&cluster0_opp>;
++			proc-supply = <&vproc_ll_stub>;
++			capacity-dmips-mhz = <380>;
+ 		};
+ 
+ 		cpu6: cpu@600 {
+@@ -75,6 +133,11 @@ cpu6: cpu@600 {
+ 			compatible = "arm,cortex-a78";
+ 			reg = <0x600>;
+ 			enable-method = "psci";
++			clocks = <&{/mcucfg1@0c530000} 1>, <&clk26m>;
++			clock-names = "cpu", "intermediate";
++			operating-points-v2 = <&cluster1_opp>;
++			proc-supply = <&vproc_l_stub>;
++			capacity-dmips-mhz = <1024>;
+ 		};
+ 
+ 		cpu7: cpu@700 {
+@@ -82,6 +145,11 @@ cpu7: cpu@700 {
+ 			compatible = "arm,cortex-a78";
+ 			reg = <0x700>;
+ 			enable-method = "psci";
++			clocks = <&{/mcucfg1@0c530000} 1>, <&clk26m>;
++			clock-names = "cpu", "intermediate";
++			operating-points-v2 = <&cluster1_opp>;
++			proc-supply = <&vproc_l_stub>;
++			capacity-dmips-mhz = <1024>;
+ 		};
+ 
+ 		cpu-map {
+diff --git a/drivers/clk/mediatek/Kconfig b/drivers/clk/mediatek/Kconfig
+index e71f38062..d0252e4e5 100644
+--- a/drivers/clk/mediatek/Kconfig
++++ b/drivers/clk/mediatek/Kconfig
+@@ -1180,6 +1180,14 @@ config COMMON_CLK_MT6877_MFGAO
+ 	help
+ 	  Bring-up provider for the MFG_AO MFGPLL1/MFGPLL4 (fixed 1.1 GHz).
+ 
++config COMMON_CLK_MT6877_MCUCFG
++	tristate "Clock driver for MediaTek MT6877 mcucfg"
++	depends on COMMON_CLK_MT6877
++	default COMMON_CLK_MT6877
++	help
++	  This driver provides the CPU clock source muxes in the MT6877
++	  MCUCFG block, needed for software CPU DVFS.
++
+ config COMMON_CLK_MT6877_MM
+ 	tristate "Clock driver for MediaTek MT6877 mm"
+ 	depends on COMMON_CLK_MT6877
+diff --git a/drivers/clk/mediatek/Makefile b/drivers/clk/mediatek/Makefile
+index b32988148..f73a7b7e4 100644
+--- a/drivers/clk/mediatek/Makefile
++++ b/drivers/clk/mediatek/Makefile
+@@ -178,3 +178,4 @@ obj-$(CONFIG_COMMON_CLK_MT6877_IMP_IIC_WRAP)	+= clk-mt6877-imp_iic_wrap.o
+ obj-$(CONFIG_COMMON_CLK_MT6877_MFGCFG)		+= clk-mt6877-mfgcfg.o
+ obj-$(CONFIG_COMMON_CLK_MT6877_MFGAO)		+= clk-mt6877-mfgao.o
+ obj-$(CONFIG_COMMON_CLK_MT6877_MM)		+= clk-mt6877-mm.o
++obj-$(CONFIG_COMMON_CLK_MT6877_MCUCFG)		+= clk-mt6877-mcucfg.o
+diff --git a/drivers/clk/mediatek/clk-mt6877-mcucfg.c b/drivers/clk/mediatek/clk-mt6877-mcucfg.c
+new file mode 100644
+index 000000000..904694a61
+--- /dev/null
++++ b/drivers/clk/mediatek/clk-mt6877-mcucfg.c
+@@ -0,0 +1,107 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * MediaTek MT6877 MCUCFG CPU clock muxes (software CPU DVFS, clock-only).
++ *
++ * The CPU source mux lives in CKDIV1 (mcucfg + 0xa2a0 / 0xa2a4), bits [10:9]:
++ *   0 = CLKSQ (26 MHz), 1 = ARMPLL, 2 = MAINPLL, 3 = UNIVPLL
++ * Bits [21:17] are the fractional clock divider.  The bootloader leaves
++ * sel 8 (divide by 1) on this platform, which is what the OPP tables
++ * assume; refuse to probe otherwise rather than mis-model the rate.
++ */
++#include <linux/clk-provider.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++
++#define MP0_CKDIV_OFS	0xa2a0
++#define MP2_CKDIV_OFS	0xa2a4
++#define CPU_MUX_SHIFT	9
++#define CPU_MUX_WIDTH	2
++#define CKDIV_SHIFT	17
++#define CKDIV_DIV1	8
++
++enum {
++	CLK_MCU_MP0_SEL,
++	CLK_MCU_MP2_SEL,
++	CLK_MCU_NR,
++};
++
++static const char * const mp0_parents[] = {
++	"clk26m", "armpll_ll", "mainpll", "univpll",
++};
++
++static const char * const mp2_parents[] = {
++	"clk26m", "armpll_bl", "mainpll", "univpll",
++};
++
++static int clk_mt6877_mcucfg_probe(struct platform_device *pdev)
++{
++	struct clk_hw_onecell_data *clk_data;
++	void __iomem *base;
++	u32 sel;
++	int ret;
++
++	base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(base))
++		return PTR_ERR(base);
++
++	sel = (readl(base + MP0_CKDIV_OFS) >> CKDIV_SHIFT) & 0x1f;
++	if (sel != CKDIV_DIV1)
++		return dev_err_probe(&pdev->dev, -EINVAL,
++				     "unexpected MP0 clkdiv sel 0x%x\n", sel);
++	sel = (readl(base + MP2_CKDIV_OFS) >> CKDIV_SHIFT) & 0x1f;
++	if (sel != CKDIV_DIV1)
++		return dev_err_probe(&pdev->dev, -EINVAL,
++				     "unexpected MP2 clkdiv sel 0x%x\n", sel);
++
++	clk_data = devm_kzalloc(&pdev->dev,
++				struct_size(clk_data, hws, CLK_MCU_NR),
++				GFP_KERNEL);
++	if (!clk_data)
++		return -ENOMEM;
++
++	clk_data->hws[CLK_MCU_MP0_SEL] =
++		devm_clk_hw_register_mux(&pdev->dev, "mcu_mp0_sel",
++			mp0_parents, ARRAY_SIZE(mp0_parents),
++			CLK_SET_RATE_PARENT, base + MP0_CKDIV_OFS,
++			CPU_MUX_SHIFT, CPU_MUX_WIDTH, 0, NULL);
++	if (IS_ERR(clk_data->hws[CLK_MCU_MP0_SEL]))
++		return PTR_ERR(clk_data->hws[CLK_MCU_MP0_SEL]);
++
++	clk_data->hws[CLK_MCU_MP2_SEL] =
++		devm_clk_hw_register_mux(&pdev->dev, "mcu_mp2_sel",
++			mp2_parents, ARRAY_SIZE(mp2_parents),
++			CLK_SET_RATE_PARENT, base + MP2_CKDIV_OFS,
++			CPU_MUX_SHIFT, CPU_MUX_WIDTH, 0, NULL);
++	if (IS_ERR(clk_data->hws[CLK_MCU_MP2_SEL]))
++		return PTR_ERR(clk_data->hws[CLK_MCU_MP2_SEL]);
++
++	clk_data->num = CLK_MCU_NR;
++	ret = devm_of_clk_add_hw_provider(&pdev->dev, of_clk_hw_onecell_get,
++					  clk_data);
++	if (ret)
++		return ret;
++
++	dev_info(&pdev->dev, "MT6877 MCUCFG CPU muxes registered\n");
++	return 0;
++}
++
++static const struct of_device_id clk_mt6877_mcucfg_of_match[] = {
++	{ .compatible = "mediatek,mt6877-mcucfg" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, clk_mt6877_mcucfg_of_match);
++
++static struct platform_driver clk_mt6877_mcucfg_drv = {
++	.probe = clk_mt6877_mcucfg_probe,
++	.driver = {
++		.name = "clk-mt6877-mcucfg",
++		.of_match_table = clk_mt6877_mcucfg_of_match,
++	},
++};
++module_platform_driver(clk_mt6877_mcucfg_drv);
++
++MODULE_DESCRIPTION("MediaTek MT6877 MCUCFG CPU clock muxes");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/cpufreq/cpufreq-dt-platdev.c b/drivers/cpufreq/cpufreq-dt-platdev.c
+index 371ca1fe9..43645b165 100644
+--- a/drivers/cpufreq/cpufreq-dt-platdev.c
++++ b/drivers/cpufreq/cpufreq-dt-platdev.c
+@@ -142,6 +142,7 @@ static const struct of_device_id blocklist[] __initconst = {
+ 	{ .compatible = "mediatek,mt8176", },
+ 	{ .compatible = "mediatek,mt8183", },
+ 	{ .compatible = "mediatek,mt8186", },
++	{ .compatible = "mediatek,mt6877", },
+ 	{ .compatible = "mediatek,mt8365", },
+ 	{ .compatible = "mediatek,mt8516", },
+ 
+diff --git a/drivers/cpufreq/mediatek-cpufreq.c b/drivers/cpufreq/mediatek-cpufreq.c
+index 052ca7cd2..842a1eb7c 100644
+--- a/drivers/cpufreq/mediatek-cpufreq.c
++++ b/drivers/cpufreq/mediatek-cpufreq.c
+@@ -716,6 +716,16 @@ static const struct mtk_cpufreq_platform_data mt7988_platform_data = {
+ 	.ccifreq_supported = true,
+ };
+ 
++
++static const struct mtk_cpufreq_platform_data mt6877_platform_data = {
++	.min_volt_shift = 100000,
++	.max_volt_shift = 200000,
++	.proc_max_volt = 1050000,
++	.sram_min_volt = 0,
++	.sram_max_volt = 1300000,
++	.ccifreq_supported = false,
++};
++
+ static const struct mtk_cpufreq_platform_data mt8183_platform_data = {
+ 	.min_volt_shift = 100000,
+ 	.max_volt_shift = 200000,
+@@ -755,6 +765,7 @@ static const struct of_device_id mtk_cpufreq_machines[] __initconst __maybe_unus
+ 	{ .compatible = "mediatek,mt8173", .data = &mt2701_platform_data },
+ 	{ .compatible = "mediatek,mt8176", .data = &mt2701_platform_data },
+ 	{ .compatible = "mediatek,mt8183", .data = &mt8183_platform_data },
++	{ .compatible = "mediatek,mt6877", .data = &mt6877_platform_data },
+ 	{ .compatible = "mediatek,mt8186", .data = &mt8186_platform_data },
+ 	{ .compatible = "mediatek,mt8365", .data = &mt2701_platform_data },
+ 	{ .compatible = "mediatek,mt8516", .data = &mt8516_platform_data },
+-- 
+2.53.0
+

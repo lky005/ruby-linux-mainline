@@ -1,0 +1,55 @@
+From 8197c82be289cdceed0fe73e0a9c641525e3d691 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 08:37:00 +0800
+Subject: [PATCH] clk: mediatek: mt6877: expose UFS reset lines in infracfg_ao
+
+---
+ drivers/clk/mediatek/clk-mt6877-infra_ao.c | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/drivers/clk/mediatek/clk-mt6877-infra_ao.c b/drivers/clk/mediatek/clk-mt6877-infra_ao.c
+index 218a049cc..89bbcf33b 100644
+--- a/drivers/clk/mediatek/clk-mt6877-infra_ao.c
++++ b/drivers/clk/mediatek/clk-mt6877-infra_ao.c
+@@ -9,6 +9,7 @@
+ 
+ #include "clk-gate.h"
+ #include "clk-mtk.h"
++#include "reset.h"
+ 
+ static const struct mtk_gate_regs ifrao0_cg_regs = {
+ 	.set_ofs = 0x80,
+@@ -171,9 +172,30 @@ static const struct mtk_gate infra_ao_clks[] = {
+ 		    "aes_msdcfde_ck", 18),
+ };
+ 
++static u16 infra_ao_rst_ofs[] = {
++	INFRA_RST1_SET_OFFSET,
++	INFRA_RST2_SET_OFFSET,
++	INFRA_RST3_SET_OFFSET,
++};
++
++static u16 infra_ao_rst_idx_map[] = {
++	[0] = 0 * RST_NR_PER_BANK + 15, /* UFS HCI reset */
++	[1] = 1 * RST_NR_PER_BANK + 7,  /* UFS UniPro reset */
++	[2] = 2 * RST_NR_PER_BANK + 21, /* UFS Crypto reset */
++};
++
++static const struct mtk_clk_rst_desc infra_ao_rst_desc = {
++	.version = MTK_RST_SET_CLR,
++	.rst_bank_ofs = infra_ao_rst_ofs,
++	.rst_bank_nr = ARRAY_SIZE(infra_ao_rst_ofs),
++	.rst_idx_map = infra_ao_rst_idx_map,
++	.rst_idx_map_nr = ARRAY_SIZE(infra_ao_rst_idx_map),
++};
++
+ static const struct mtk_clk_desc infra_ao_desc = {
+ 	.clks = infra_ao_clks,
+ 	.num_clks = ARRAY_SIZE(infra_ao_clks),
++	.rst_desc = &infra_ao_rst_desc,
+ };
+ 
+ static const struct of_device_id of_match_clk_mt6877_infra_ao[] = {
+-- 
+2.53.0
+

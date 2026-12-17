@@ -1,0 +1,47 @@
+From b0f9c86e12e7bb1afd8cc6bb3a14745f64590ce5 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 20:20:21 +0800
+Subject: [PATCH] arm64: dts: mediatek: fix MT6877 GPU power domain phandles
+
+The MT6877 power domain provider is the embedded
+"mediatek,mt6877-power-controller" node under the simple-mfd scpsys
+node, not the scpsys node itself. Point the GPU power-domains at the
+provider (label power); otherwise genpd attach fails and the GPU is
+initialized without its MFG2-5 domains powered.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index e93981d53..7ea4a731a 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -264,10 +264,10 @@ gpu: gpu@13000000 {
+ 			clocks = <&mfgcfg CLK_MFG_BG3D>;
+ 			clock-names = "core";
+ 
+-			power-domains = <&scpsys MT6877_POWER_DOMAIN_MFG2>,
+-					<&scpsys MT6877_POWER_DOMAIN_MFG3>,
+-					<&scpsys MT6877_POWER_DOMAIN_MFG4>,
+-					<&scpsys MT6877_POWER_DOMAIN_MFG5>;
++			power-domains = <&power MT6877_POWER_DOMAIN_MFG2>,
++					<&power MT6877_POWER_DOMAIN_MFG3>,
++					<&power MT6877_POWER_DOMAIN_MFG4>,
++					<&power MT6877_POWER_DOMAIN_MFG5>;
+ 			power-domain-names = "core0", "core1", "core2", "core3";
+ 		};
+ 
+@@ -299,7 +299,7 @@ scpsys: power-controller@10006000 {
+ 		reg = <0 0x10006000 0 0x1000>;
+ 		#clock-cells = <1>;
+ 
+-		power-controller {
++		power: power-controller {
+ 			compatible = "mediatek,mt6877-power-controller";
+ 			#power-domain-cells = <1>;
+ 			#address-cells = <1>;
+-- 
+2.53.0
+

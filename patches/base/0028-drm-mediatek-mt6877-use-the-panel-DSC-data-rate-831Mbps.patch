@@ -1,0 +1,48 @@
+From b09dcd2291de94b9ec35c89b84f5d0fcdc12e16f Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 18:50:16 +0800
+Subject: [PATCH] drm/mediatek: mt6877: use the panel DSC data rate (831Mbps)
+
+The MT6877 DSI driver hardcoded 1.1Gbps for DSC modes, while the vendor
+panel (m16_36_02_0b) requests DATA_RATE=831Mbps.  Keep 1.1G as the
+default and let the SoC driver data override it, matching the vendor
+panel and the LK-programmed PHY.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/gpu/drm/mediatek/mtk_dsi.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index 995287ad0..e2149ccdd 100644
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -196,6 +196,7 @@ struct mtk_dsi_driver_data {
+ 	bool cmdq_long_packet_ctl;
+ 	bool support_per_frame_lp;
+ 	bool vendor_vdo_timing;
++	u32 dsc_data_rate;
+ };
+ 
+ struct mtk_dsi {
+@@ -762,7 +763,8 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
+ 	bit_per_pixel = ret;
+ 
+ 	if (dsi->dsc_enable)
+-		dsi->data_rate = 1100000000;
++		dsi->data_rate = dsi->driver_data->dsc_data_rate ?:
++				  1100000000;
+ 	else
+ 		dsi->data_rate = DIV_ROUND_UP_ULL(dsi->vm.pixelclock *
+ 						  bit_per_pixel, dsi->lanes);
+@@ -1410,6 +1412,7 @@ static const struct mtk_dsi_driver_data mt6877_dsi_driver_data = {
+ 	.reg_vm_cmd_off = 0x130,
+ 	.has_shadow_ctl = false,
+ 	.has_size_ctl = true,
++	.dsc_data_rate = 831000000,
+ 	.vendor_vdo_timing = true,
+ };
+ 
+-- 
+2.53.0
+

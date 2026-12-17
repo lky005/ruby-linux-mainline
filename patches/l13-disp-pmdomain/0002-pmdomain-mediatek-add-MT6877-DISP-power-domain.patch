@@ -15,25 +15,27 @@ MM_DISP. Keep the domain always-on for now, as on the bring-up branch.
 
 Signed-off-by: lky005 <lky005@users.noreply.github.com>
 ---
- drivers/pmdomain/mediatek/mt6877-pm-domains.h | 41 +++++++++++++++++++
- 1 file changed, 41 insertions(+)
+
+ drivers/pmdomain/mediatek/mt6877-pm-domains.h | 45 +++++++++++++++++++++++++++
+ 1 file changed, 45 insertions(+)
 
 diff --git a/drivers/pmdomain/mediatek/mt6877-pm-domains.h b/drivers/pmdomain/mediatek/mt6877-pm-domains.h
-index a5aebfcd6..42e3af2dd 100644
+index ee36721f5..5238b52b0 100644
 --- a/drivers/pmdomain/mediatek/mt6877-pm-domains.h
 +++ b/drivers/pmdomain/mediatek/mt6877-pm-domains.h
-@@ -26,6 +26,7 @@ enum {
+@@ -19,9 +19,27 @@ enum {
+ 	MT6877_POWER_DOMAIN_MFG3,
  	MT6877_POWER_DOMAIN_MFG4,
  	MT6877_POWER_DOMAIN_MFG5,
- 	MT6877_POWER_DOMAIN_CONN,
++	MT6877_POWER_DOMAIN_CONN,
 +	MT6877_POWER_DOMAIN_DISP,
  	MT6877_POWER_DOMAIN_NR,
  };
  
-@@ -33,6 +34,19 @@ enum {
- #define MT6877_TOP_AXI_PROT_EN_CONN_CLR		0x02a4
- #define MT6877_TOP_AXI_PROT_EN_CONN_STA1	0x0228
- 
++#define MT6877_TOP_AXI_PROT_EN_CONN_SET		0x02a0
++#define MT6877_TOP_AXI_PROT_EN_CONN_CLR		0x02a4
++#define MT6877_TOP_AXI_PROT_EN_CONN_STA1	0x0228
++
 +/* MM (display) bus protection: PROTECTEN_MM SET/CLR/STA1, vendor
 + * clk-mt6877-pg.c:189/192/256-284.
 + */
@@ -46,13 +48,12 @@ index a5aebfcd6..42e3af2dd 100644
 +#define MT6877_TOP_AXI_PROT_EN_DISP_STEP2		BIT(6)
 +#define MT6877_TOP_AXI_PROT_EN_MM_DISP_STEP3		(BIT(1) | BIT(3) | BIT(15) | \
 +							 BIT(17) | BIT(25) | BIT(27))
-+
  static const struct scpsys_domain_data scpsys_domain_data_mt6877[] = {
  	[MT6877_POWER_DOMAIN_MFG0] = {
  		.name = "mfg0",
-@@ -109,6 +123,33 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6877[] = {
- 		},
- 		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
+@@ -78,6 +96,33 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6877[] = {
+ 		.sram_pdn_bits = GENMASK(8, 8),
+ 		.sram_pdn_ack_bits = GENMASK(12, 12),
  	},
 +	[MT6877_POWER_DOMAIN_DISP] = {
 +		.name = "disp",
@@ -84,6 +85,3 @@ index a5aebfcd6..42e3af2dd 100644
  };
  
  static const struct scpsys_soc_data mt6877_scpsys_data = {
--- 
-2.53.0
-

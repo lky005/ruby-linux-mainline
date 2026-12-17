@@ -1,0 +1,197 @@
+From 1e7f4d8e0623480c2837fe94d1faa517f0bcf01d Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 14:47:05 +0800
+Subject: [PATCH] drm/mediatek: mt6877-dsi: vendor init bits, fps command, drop
+ debug
+
+Bring the MT6877 DSI init closer to the vendor sequence and add the
+building blocks for refresh-rate switching:
+
+- write DSI_MEM_CONTI (0x90) = 0x3c from rxtx control, as the vendor
+  driver does for the DDIC frame-memory write path;
+- assert DSI_CM_WAIT_FIFO_FULL_EN in mtk_dsi_enable() like vendor;
+- remember the adjusted mode's refresh rate and send DCS 0x2F (vendor
+  value 0x01 for 120/90 Hz; 60 Hz is the panel power-on default) when
+  the video mode is started.
+
+Also drop the bring-up register dumps and the "pissarro-dsi" pr_info
+left over from the L4 debugging, and document that mtk_dsi_poweron()
+already resets the engine before the DSI video and the deferred DDP
+source are started (vendor order), so the DSC stream stays aligned.
+---
+ drivers/gpu/drm/mediatek/mtk_dsi.c | 79 ++++++++++++++++--------------
+ 1 file changed, 43 insertions(+), 36 deletions(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index d288b4d39..ed107ca60 100644
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -47,6 +47,7 @@
+ #define DSI_CON_CTRL		0x10
+ #define DSI_RESET			BIT(0)
+ #define DSI_EN				BIT(1)
++#define DSI_CM_WAIT_FIFO_FULL_EN	BIT(27)
+ #define DPHY_RESET			BIT(2)
+ 
+ #define DSI_MODE_CTRL		0x14
+@@ -58,6 +59,7 @@
+ #define FRM_MODE			BIT(16)
+ #define MIX_MODE			BIT(17)
+ 
++#define DSI_MEM_CONTI		0x90
+ #define DSI_TXRX_CTRL		0x18
+ #define VC_NUM				BIT(1)
+ #define LANE_NUM			GENMASK(5, 2)
+@@ -196,6 +198,8 @@ struct mtk_dsi_driver_data {
+ 	bool cmdq_long_packet_ctl;
+ 	bool support_per_frame_lp;
+ 	bool vendor_vdo_timing;
++	bool vendor_mem_conti;
++	bool cm_wait_fifo_full;
+ 	u32 dsc_data_rate;
+ };
+ 
+@@ -220,6 +224,7 @@ struct mtk_dsi {
+ 	enum mipi_dsi_pixel_format format;
+ 	unsigned int lanes;
+ 	struct videomode vm;
++	unsigned int vrefresh;
+ 	struct mtk_phy_timing phy_timing;
+ 	int refcount;
+ 	bool enabled;
+@@ -325,6 +330,10 @@ static void mtk_dsi_phy_timconfig(struct mtk_dsi *dsi)
+ static void mtk_dsi_enable(struct mtk_dsi *dsi)
+ {
+ 	mtk_dsi_mask(dsi, DSI_CON_CTRL, DSI_EN, DSI_EN);
++
++	if (dsi->driver_data->cm_wait_fifo_full)
++		mtk_dsi_mask(dsi, DSI_CON_CTRL, DSI_CM_WAIT_FIFO_FULL_EN,
++			     DSI_CM_WAIT_FIFO_FULL_EN);
+ }
+ 
+ static void mtk_dsi_disable(struct mtk_dsi *dsi)
+@@ -423,6 +432,10 @@ static void mtk_dsi_rxtx_control(struct mtk_dsi *dsi)
+ 		regval |= DIS_EOT;
+ 
+ 	writel(regval, dsi->regs + DSI_TXRX_CTRL);
++
++	/* Vendor: configure the DDIC frame-memory write path (DCS 0x3c). */
++	if (dsi->driver_data->vendor_mem_conti)
++		writel(0x3c, dsi->regs + DSI_MEM_CONTI);
+ }
+ 
+ static void mtk_dsi_ps_control(struct mtk_dsi *dsi, bool config_vact)
+@@ -885,6 +898,7 @@ static void mtk_dsi_bridge_mode_set(struct drm_bridge *bridge,
+ 	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
+ 
+ 	drm_display_mode_to_videomode(adjusted, &dsi->vm);
++	dsi->vrefresh = drm_mode_vrefresh(adjusted);
+ 	if (dsi->enabled)
+ 		mtk_dsi_config_vdo_timing(dsi);
+ }
+@@ -897,49 +911,46 @@ static void mtk_dsi_bridge_atomic_disable(struct drm_bridge *bridge,
+ 	mtk_output_dsi_disable(dsi);
+ }
+ 
+-static void mtk_dsi_dump_regs(struct mtk_dsi *dsi)
++/*
++ * Vendor DCS 0x2F: 120/90 Hz -> 0x01. 60 Hz is the panel power-on default
++ * programmed by the init table, so no command is sent for it.
++ */
++static void mtk_dsi_set_fps(struct mtk_dsi *dsi)
+ {
+-	dev_info(dsi->dev, "DSI start=%08x mode=%08x ps=%08x size=%08x\n",
+-		 readl(dsi->regs + DSI_START),
+-		 readl(dsi->regs + DSI_MODE_CTRL),
+-		 readl(dsi->regs + DSI_PSCTRL),
+-		 readl(dsi->regs + DSI_SIZE_CON));
+-	dev_info(dsi->dev, "DSI hsa=%08x hbp=%08x hfp=%08x txrx=%08x intsta=%08x\n",
+-		 readl(dsi->regs + DSI_HSA_WC),
+-		 readl(dsi->regs + DSI_HBP_WC),
+-		 readl(dsi->regs + DSI_HFP_WC),
+-		 readl(dsi->regs + DSI_TXRX_CTRL),
+-		 readl(dsi->regs + DSI_INTSTA));
+-	dev_info(dsi->dev, "DSI lccon=%08x ld0con=%08x\n",
+-		 readl(dsi->regs + DSI_PHY_LCCON),
+-		 readl(dsi->regs + DSI_PHY_LD0CON));
++	u8 fps[2] = { 0x2f, 0x01 };
++	struct mipi_dsi_msg msg = {
++		.type = MIPI_DSI_DCS_SHORT_WRITE,
++		.tx_len = sizeof(fps),
++		.tx_buf = fps,
++	};
++	int ret;
++
++	if (dsi->vrefresh < 90)
++		return;
++
++	ret = dsi->host.ops->transfer(&dsi->host, &msg);
++	if (ret < 0)
++		dev_warn(dsi->dev, "failed to set panel fps: %d\n", ret);
+ }
+ 
+ static void mtk_dsi_bridge_atomic_enable(struct drm_bridge *bridge,
+ 					 struct drm_atomic_commit *state)
+ {
+ 	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
+-	bool was_enabled = dsi->enabled;
+ 
+ 	if (dsi->refcount == 0)
+ 		return;
+ 
+ 	/*
+-	 * The engine reset discards FIFO content, so it must happen while
+-	 * the RDMA/DSC source is not producing (mtk_crtc defers its start
+-	 * for DSI outputs).  Re-latch the VM/timing programming and start
+-	 * the video first, then start the source (vendor order); the FIFO
+-	 * keeps byte order so the DSC stream stays aligned from its first
+-	 * byte.
++	 * mtk_dsi_poweron() already reset the engine and programmed the
++	 * VM/VDO timing; reset happens while the source is not producing
++	 * (mtk_crtc defers its start for DSI outputs), keeping the DSC
++	 * stream aligned from its first byte.  Start video, then source.
+ 	 */
+-	mtk_dsi_reset_engine(dsi);
+-	mtk_dsi_set_vm_cmd(dsi);
+-	mtk_dsi_config_vdo_timing(dsi);
++	mtk_dsi_set_fps(dsi);
+ 	mtk_output_dsi_enable(dsi);
+ 	if (dsi->bridge.encoder && dsi->bridge.encoder->crtc)
+ 		mtk_crtc_stream_start(dsi->bridge.encoder->crtc);
+-	if (!was_enabled)
+-		mtk_dsi_dump_regs(dsi);
+ }
+ 
+ static void mtk_dsi_bridge_atomic_pre_enable(struct drm_bridge *bridge,
+@@ -994,16 +1005,10 @@ static int mtk_dsi_bridge_get_modes(struct drm_bridge *bridge,
+ 				    struct drm_connector *connector)
+ {
+ 	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
+-	int ret;
+ 
+-	pr_info("pissarro-dsi: get_modes bridge=%px next=%px\n",
+-		bridge, dsi->next_bridge);
+-	if (dsi->next_bridge && dsi->next_bridge->funcs->get_modes) {
+-		ret = dsi->next_bridge->funcs->get_modes(dsi->next_bridge,
+-							connector);
+-		pr_info("pissarro-dsi: next get_modes ret=%d\n", ret);
+-		return ret;
+-	}
++	if (dsi->next_bridge && dsi->next_bridge->funcs->get_modes)
++		return dsi->next_bridge->funcs->get_modes(dsi->next_bridge,
++							  connector);
+ 	return 0;
+ }
+ 
+@@ -1429,6 +1434,8 @@ static const struct mtk_dsi_driver_data mt6877_dsi_driver_data = {
+ 	.has_size_ctl = true,
+ 	.dsc_data_rate = 831000000,
+ 	.vendor_vdo_timing = true,
++	.vendor_mem_conti = true,
++	.cm_wait_fifo_full = true,
+ };
+ 
+ static const struct mtk_dsi_driver_data mt8186_dsi_driver_data = {
+-- 
+2.53.0
+

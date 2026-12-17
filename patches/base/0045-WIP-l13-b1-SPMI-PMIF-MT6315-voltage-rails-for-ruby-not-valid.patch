@@ -1,0 +1,181 @@
+From b5de2494ade54cfa1dcf4b5b0745294db4a56cd2 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 06:22:13 +0800
+Subject: [PATCH] WIP(l13-b1): SPMI PMIF + MT6315 voltage rails for ruby (not
+ validated)
+
+MT6877 uses the MT8195-style PMIF layout (CMDISSUE 0x03B8,
+SWINF_2_ACC 0x0880), so add a match entry pointing at the mt8195 arb
+data; wire the SPMI master clocks and the MT6315_6 buck rails.
+
+Status: NOT validated.  B1-1 read-only boot shows correct rails
+(6_vbuck1 650mV, 6_vbuck3 1000mV), but the device freezes within
+minutes of idle on B1 images (no Oops/panic in the journal; B0 is
+stable).  B1-3 (real vbuck3 supply, 2000 MHz little OPP) is included
+but unverified.  Bisect plan: PMIF/pwrap arbitration vs SPMI state.
+---
+ .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  | 60 +++++++++++++++++++
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi      | 14 +++--
+ drivers/spmi/spmi-mtk-pmif.c                  |  4 ++
+ 3 files changed, 72 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index 9e10f6ea5..04b116caa 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -41,6 +41,15 @@ vproc_l_stub: regulator-vproc-l {
+ 		regulator-always-on;
+ 	};
+ 
++
++	/* supply parent for the MT6315 bucks (read-only; never enabled) */
++	pp4200_stub: regulator-pp4200 {
++		compatible = "regulator-fixed";
++		regulator-name = "pp4200-stub";
++		regulator-min-microvolt = <4200000>;
++		regulator-max-microvolt = <4200000>;
++	};
++
+ 	chosen {
+ 		bootargs = "console=tty0";
+ 		stdout-path = "serial0:921600n8";
+@@ -389,3 +398,54 @@ &keypad {
+ 	status = "okay";
+ 	#clock-cells = <1>;
+ };
++
++/* L13-B1-1: SPMI master + MT6315 (read-only voltage verification). */
++&{/spmi@10027000} {
++	compatible = "mediatek,mt6877-pmif-m", "mediatek,mt8195-spmi";
++	status = "okay";
++	clocks = <&infracfg_ao CLK_IFRAO_PMIC_AP>,
++		 <&infracfg_ao CLK_IFRAO_PMIC_TMR>,
++		 <&topckgen CLK_TOP_SPMI_M_MST_SEL>;
++	clock-names = "pmif_sys_ck", "pmif_tmr_ck", "spmimst_clk_mux";
++};
++
++&{/spmi@10027000/mt6315@6} {
++	compatible = "mediatek,mt6315-regulator";
++	reg = <0x06 0x00>;
++
++	pvdd1-supply = <&pp4200_stub>;
++	pvdd2-supply = <&pp4200_stub>;
++	pvdd3-supply = <&pp4200_stub>;
++	pvdd4-supply = <&pp4200_stub>;
++
++	regulators {
++		vbuck1 {
++			regulator-name = "6_vbuck1";
++			regulator-min-microvolt = <400000>;
++			regulator-max-microvolt = <1193750>;
++			regulator-enable-ramp-delay = <256>;
++			regulator-allowed-modes = <0 1 2>;
++		};
++		mt6315_6_vbuck3: vbuck3 {
++			regulator-name = "6_vbuck3";
++			regulator-min-microvolt = <400000>;
++			regulator-max-microvolt = <1193750>;
++			regulator-enable-ramp-delay = <256>;
++			regulator-allowed-modes = <0 1 2>;
++		};
++		vbuck4 {
++			regulator-name = "6_vbuck4";
++			regulator-min-microvolt = <400000>;
++			regulator-max-microvolt = <1193750>;
++			regulator-enable-ramp-delay = <256>;
++			regulator-allowed-modes = <0 1 2>;
++		};
++	};
++
++	/delete-node/ mt6315_6_regulator;
++};
++
++/* keep the second MT6315 registerable but unbound (no consumer) */
++&{/spmi@10027000/mt6315@3} {
++	reg = <0x03 0x00>;
++};
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index 2c7eeed9e..b913cfb67 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -42,6 +42,8 @@ cluster0_opp: opp-table-cluster0 {
+ 		opp-1600000000  { opp-hz = /bits/ 64 <1600000000>;  opp-microvolt = <1000000>; };
+ 		opp-1703000000  { opp-hz = /bits/ 64 <1703000000>;  opp-microvolt = <1000000>; };
+ 		opp-1800000000  { opp-hz = /bits/ 64 <1800000000>;  opp-microvolt = <1000000>; };
++		opp-1903000000  { opp-hz = /bits/ 64 <1903000000>;  opp-microvolt = <1000000>; };
++		opp-2000000000  { opp-hz = /bits/ 64 <2000000000>;  opp-microvolt = <1000000>; };
+ 	};
+ 
+ 	/* B0: big cluster is pinned at the LK parking point (no voltage work) */
+@@ -64,7 +66,7 @@ cpu0: cpu@0 {
+ 			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
+ 			clock-names = "cpu", "intermediate";
+ 			operating-points-v2 = <&cluster0_opp>;
+-			proc-supply = <&vproc_ll_stub>;
++			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
+ 		};
+ 
+@@ -76,7 +78,7 @@ cpu1: cpu@100 {
+ 			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
+ 			clock-names = "cpu", "intermediate";
+ 			operating-points-v2 = <&cluster0_opp>;
+-			proc-supply = <&vproc_ll_stub>;
++			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
+ 		};
+ 
+@@ -88,7 +90,7 @@ cpu2: cpu@200 {
+ 			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
+ 			clock-names = "cpu", "intermediate";
+ 			operating-points-v2 = <&cluster0_opp>;
+-			proc-supply = <&vproc_ll_stub>;
++			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
+ 		};
+ 
+@@ -100,7 +102,7 @@ cpu3: cpu@300 {
+ 			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
+ 			clock-names = "cpu", "intermediate";
+ 			operating-points-v2 = <&cluster0_opp>;
+-			proc-supply = <&vproc_ll_stub>;
++			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
+ 		};
+ 
+@@ -112,7 +114,7 @@ cpu4: cpu@400 {
+ 			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
+ 			clock-names = "cpu", "intermediate";
+ 			operating-points-v2 = <&cluster0_opp>;
+-			proc-supply = <&vproc_ll_stub>;
++			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
+ 		};
+ 
+@@ -124,7 +126,7 @@ cpu5: cpu@500 {
+ 			clocks = <&{/mcucfg1@0c530000} 0>, <&clk26m>;
+ 			clock-names = "cpu", "intermediate";
+ 			operating-points-v2 = <&cluster0_opp>;
+-			proc-supply = <&vproc_ll_stub>;
++			proc-supply = <&mt6315_6_vbuck3>;
+ 			capacity-dmips-mhz = <380>;
+ 		};
+ 
+diff --git a/drivers/spmi/spmi-mtk-pmif.c b/drivers/spmi/spmi-mtk-pmif.c
+index 833c2b30d..4e60d2408 100644
+--- a/drivers/spmi/spmi-mtk-pmif.c
++++ b/drivers/spmi/spmi-mtk-pmif.c
+@@ -860,6 +860,10 @@ static const struct of_device_id mtk_spmi_match_table[] = {
+ 	{
+ 		.compatible = "mediatek,mt6873-spmi",
+ 		.data = &mt6873_pmif_arb,
++	}, {
++		/* MT6877 uses the MT8195-style SWINF register layout */
++		.compatible = "mediatek,mt6877-pmif-m",
++		.data = &mt8195_pmif_arb,
+ 	}, {
+ 		.compatible = "mediatek,mt8195-spmi",
+ 		.data = &mt8195_pmif_arb,
+-- 
+2.53.0
+

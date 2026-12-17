@@ -1,0 +1,198 @@
+From f1698cbbea5f835040dbbff086bf07a1cd75be80 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 10:29:11 +0800
+Subject: [PATCH] soc: mediatek: add MT6877 mmsys and mutex data
+
+---
+ drivers/soc/mediatek/mt6877-mmsys.h | 68 +++++++++++++++++++++++++++++
+ drivers/soc/mediatek/mtk-mmsys.c    | 10 +++++
+ drivers/soc/mediatek/mtk-mutex.c    | 42 ++++++++++++++++++
+ 3 files changed, 120 insertions(+)
+ create mode 100644 drivers/soc/mediatek/mt6877-mmsys.h
+
+diff --git a/drivers/soc/mediatek/mt6877-mmsys.h b/drivers/soc/mediatek/mt6877-mmsys.h
+new file mode 100644
+index 000000000..e38d9c488
+--- /dev/null
++++ b/drivers/soc/mediatek/mt6877-mmsys.h
+@@ -0,0 +1,68 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#ifndef __SOC_MEDIATEK_MT6877_MMSYS_H
++#define __SOC_MEDIATEK_MT6877_MMSYS_H
++
++#define MT6877_MMSYS_OVL_MOUT_EN		0xf04
++#define MT6877_DISP_OVL0_2L_MOUT_EN		0xf14
++#define MT6877_DISP_OVL0_MOUT_EN		0xf18
++#define MT6877_DISP_RDMA0_SOUT_SEL		0xf0c
++#define MT6877_DISP_RDMA0_SEL_IN		0xf28
++#define MT6877_DISP_SPR0_MOUT_EN		0xf10
++#define MT6877_DISP_DITHER0_MOUT_EN		0xf20
++#define MT6877_DISP_DSI0_SEL_IN			0xf30
++#define MT6877_DISP_WDMA0_SEL_IN		0xf34
++#define MT6877_DISP_AAL0_SEL_IN			0xf38
++
++#define MT6877_OVL0_2L_MOUT_TO_RDMA0		BIT(0)
++#define MT6877_OVL0_MOUT_TO_RDMA0		BIT(0)
++#define MT6877_RDMA0_SEL_IN_OVL0		0x0
++#define MT6877_RDMA0_SEL_IN_OVL0_2L		0x2
++#define MT6877_RDMA0_SEL_IN_MASK		0x3
++#define MT6877_RDMA0_SOUT_COLOR0		0x1
++#define MT6877_DITHER0_MOUT_TO_BYPASS_SPR0	BIT(0)
++#define MT6877_SPR0_MOUT_TO_DSC0		BIT(2)
++#define MT6877_DSI0_SEL_IN_DSC0			0x2
++#define MT6877_AAL0_SEL_IN_CCORR0		0x1
++
++static const struct mtk_mmsys_routes mmsys_mt6877_routing_table[] = {
++	MMSYS_ROUTE(OVL_2L, 0, RDMA, 0,
++		    MT6877_DISP_OVL0_2L_MOUT_EN,
++		    MT6877_OVL0_2L_MOUT_TO_RDMA0,
++		    MT6877_OVL0_2L_MOUT_TO_RDMA0),
++	MMSYS_ROUTE(OVL_2L, 0, RDMA, 0,
++		    MT6877_DISP_RDMA0_SEL_IN,
++		    MT6877_RDMA0_SEL_IN_MASK,
++		    MT6877_RDMA0_SEL_IN_OVL0_2L),
++	MMSYS_ROUTE(OVL, 0, RDMA, 0,
++		    MT6877_DISP_OVL0_MOUT_EN,
++		    MT6877_OVL0_MOUT_TO_RDMA0,
++		    MT6877_OVL0_MOUT_TO_RDMA0),
++	MMSYS_ROUTE(OVL, 0, RDMA, 0,
++		    MT6877_DISP_RDMA0_SEL_IN,
++		    MT6877_RDMA0_SEL_IN_MASK,
++		    MT6877_RDMA0_SEL_IN_OVL0),
++	MMSYS_ROUTE(RDMA, 0, COLOR, 0,
++		    MT6877_DISP_RDMA0_SOUT_SEL,
++		    MT6877_RDMA0_SOUT_COLOR0,
++		    MT6877_RDMA0_SOUT_COLOR0),
++	MMSYS_ROUTE(CCORR, 0, AAL, 0,
++		    MT6877_DISP_AAL0_SEL_IN,
++		    MT6877_AAL0_SEL_IN_CCORR0,
++		    MT6877_AAL0_SEL_IN_CCORR0),
++	/* DITHER0 -> bypass SPR0 -> DSC0 -> DSI0 */
++	MMSYS_ROUTE(DITHER, 0, DSC, 0,
++		    MT6877_DISP_DITHER0_MOUT_EN,
++		    MT6877_DITHER0_MOUT_TO_BYPASS_SPR0,
++		    MT6877_DITHER0_MOUT_TO_BYPASS_SPR0),
++	MMSYS_ROUTE(DITHER, 0, DSC, 0,
++		    MT6877_DISP_SPR0_MOUT_EN,
++		    MT6877_SPR0_MOUT_TO_DSC0,
++		    MT6877_SPR0_MOUT_TO_DSC0),
++	MMSYS_ROUTE(DSC, 0, DSI, 0,
++		    MT6877_DISP_DSI0_SEL_IN,
++		    MT6877_DSI0_SEL_IN_DSC0,
++		    MT6877_DSI0_SEL_IN_DSC0),
++};
++
++#endif /* __SOC_MEDIATEK_MT6877_MMSYS_H */
+diff --git a/drivers/soc/mediatek/mtk-mmsys.c b/drivers/soc/mediatek/mtk-mmsys.c
+index 2f3e0778b..fbdbd2df8 100644
+--- a/drivers/soc/mediatek/mtk-mmsys.c
++++ b/drivers/soc/mediatek/mtk-mmsys.c
+@@ -19,6 +19,7 @@
+ #include "mt8183-mmsys.h"
+ #include "mt8186-mmsys.h"
+ #include "mt8188-mmsys.h"
++#include "mt6877-mmsys.h"
+ #include "mt8192-mmsys.h"
+ #include "mt8195-mmsys.h"
+ #include "mt8365-mmsys.h"
+@@ -112,6 +113,14 @@ static const struct mtk_mmsys_driver_data mt8188_vppsys1_driver_data = {
+ 	.is_vppsys = true,
+ };
+ 
++static const struct mtk_mmsys_driver_data mt6877_mmsys_driver_data = {
++	.clk_driver = "clk-mt6877-mm",
++	.routes = mmsys_mt6877_routing_table,
++	.num_routes = ARRAY_SIZE(mmsys_mt6877_routing_table),
++	.sw0_rst_offset = MT8186_MMSYS_SW0_RST_B,
++	.num_resets = 32,
++};
++
+ static const struct mtk_mmsys_driver_data mt8192_mmsys_driver_data = {
+ 	.clk_driver = "clk-mt8192-mm",
+ 	.routes = mmsys_mt8192_routing_table,
+@@ -471,6 +480,7 @@ static const struct of_device_id of_match_mtk_mmsys[] = {
+ 	{ .compatible = "mediatek,mt8188-vdosys1", .data = &mt8188_vdosys1_driver_data },
+ 	{ .compatible = "mediatek,mt8188-vppsys0", .data = &mt8188_vppsys0_driver_data },
+ 	{ .compatible = "mediatek,mt8188-vppsys1", .data = &mt8188_vppsys1_driver_data },
++	{ .compatible = "mediatek,mt6877-mmsys", .data = &mt6877_mmsys_driver_data },
+ 	{ .compatible = "mediatek,mt8192-mmsys", .data = &mt8192_mmsys_driver_data },
+ 	/* "mediatek,mt8195-mmsys" compatible is deprecated */
+ 	{ .compatible = "mediatek,mt8195-mmsys", .data = &mt8195_vdosys0_driver_data },
+diff --git a/drivers/soc/mediatek/mtk-mutex.c b/drivers/soc/mediatek/mtk-mutex.c
+index eb5d381ff..187b76b6e 100644
+--- a/drivers/soc/mediatek/mtk-mutex.c
++++ b/drivers/soc/mediatek/mtk-mutex.c
+@@ -91,6 +91,22 @@
+ #define MT8192_MUTEX_MOD_DISP_OVL2_2L		16
+ #define MT8192_MUTEX_MOD_DISP_RDMA4		17
+ 
++
++#define MT6877_MUTEX_MOD_DISP_OVL0		0
++#define MT6877_MUTEX_MOD_DISP_OVL0_2L		1
++#define MT6877_MUTEX_MOD_DISP_RDMA0		2
++#define MT6877_MUTEX_MOD_DISP_RSZ0		3
++#define MT6877_MUTEX_MOD_DISP_COLOR0		4
++#define MT6877_MUTEX_MOD_DISP_CCORR0		5
++#define MT6877_MUTEX_MOD_DISP_CCORR1		6
++#define MT6877_MUTEX_MOD_DISP_AAL0		7
++#define MT6877_MUTEX_MOD_DISP_GAMMA0		8
++#define MT6877_MUTEX_MOD_DISP_POSTMASK0		9
++#define MT6877_MUTEX_MOD_DISP_DITHER0		10
++#define MT6877_MUTEX_MOD_DISP_DSC_WRAP0_CORE0	13
++#define MT6877_MUTEX_MOD_DISP_DSI0		14
++#define MT6877_MUTEX_MOD_DISP_OVL2_2L		17
++
+ #define MT8183_MUTEX_MOD_DISP_RDMA0		0
+ #define MT8183_MUTEX_MOD_DISP_RDMA1		1
+ #define MT8183_MUTEX_MOD_DISP_OVL0		9
+@@ -568,6 +584,22 @@ static const u8 mt8192_mutex_mod[DDP_COMPONENT_ID_MAX] = {
+ 	[DDP_COMPONENT_RDMA4] = MT8192_MUTEX_MOD_DISP_RDMA4,
+ };
+ 
++
++static const u8 mt6877_mutex_mod[DDP_COMPONENT_ID_MAX] = {
++	[DDP_COMPONENT_AAL0] = MT6877_MUTEX_MOD_DISP_AAL0,
++	[DDP_COMPONENT_CCORR] = MT6877_MUTEX_MOD_DISP_CCORR1,
++	[DDP_COMPONENT_COLOR0] = MT6877_MUTEX_MOD_DISP_COLOR0,
++	[DDP_COMPONENT_DITHER0] = MT6877_MUTEX_MOD_DISP_DITHER0,
++	[DDP_COMPONENT_DSC0] = MT6877_MUTEX_MOD_DISP_DSC_WRAP0_CORE0,
++	[DDP_COMPONENT_DSI0] = MT6877_MUTEX_MOD_DISP_DSI0,
++	[DDP_COMPONENT_GAMMA] = MT6877_MUTEX_MOD_DISP_GAMMA0,
++	[DDP_COMPONENT_POSTMASK0] = MT6877_MUTEX_MOD_DISP_POSTMASK0,
++	[DDP_COMPONENT_OVL0] = MT6877_MUTEX_MOD_DISP_OVL0,
++	[DDP_COMPONENT_OVL_2L0] = MT6877_MUTEX_MOD_DISP_OVL0_2L,
++	[DDP_COMPONENT_OVL_2L2] = MT6877_MUTEX_MOD_DISP_OVL2_2L,
++	[DDP_COMPONENT_RDMA0] = MT6877_MUTEX_MOD_DISP_RDMA0,
++};
++
+ static const u8 mt8195_mutex_mod[DDP_COMPONENT_ID_MAX] = {
+ 	[DDP_COMPONENT_OVL0] = MT8195_MUTEX_MOD_DISP_OVL0,
+ 	[DDP_COMPONENT_WDMA0] = MT8195_MUTEX_MOD_DISP_WDMA0,
+@@ -812,6 +844,15 @@ static const struct mtk_mutex_data mt8188_vpp_mutex_driver_data = {
+ 	.mutex_table_mod = mt8188_mdp_mutex_table_mod,
+ };
+ 
++
++static const struct mtk_mutex_data mt6877_mutex_driver_data = {
++	.mutex_mod = mt6877_mutex_mod,
++	.mutex_sof = mt8183_mutex_sof,
++	.mutex_mod_reg = MT8183_MUTEX0_MOD0,
++	.mutex_mod1_reg = MT8183_MUTEX0_MOD1,
++	.mutex_sof_reg = MT8183_MUTEX0_SOF0,
++};
++
+ static const struct mtk_mutex_data mt8192_mutex_driver_data = {
+ 	.mutex_mod = mt8192_mutex_mod,
+ 	.mutex_sof = mt8183_mutex_sof,
+@@ -1141,6 +1182,7 @@ static const struct of_device_id mutex_driver_dt_match[] = {
+ 	{ .compatible = "mediatek,mt8186-mdp3-mutex", .data = &mt8186_mdp_mutex_driver_data },
+ 	{ .compatible = "mediatek,mt8188-disp-mutex", .data = &mt8188_mutex_driver_data },
+ 	{ .compatible = "mediatek,mt8188-vpp-mutex",  .data = &mt8188_vpp_mutex_driver_data },
++	{ .compatible = "mediatek,mt6877-disp-mutex", .data = &mt6877_mutex_driver_data },
+ 	{ .compatible = "mediatek,mt8192-disp-mutex", .data = &mt8192_mutex_driver_data },
+ 	{ .compatible = "mediatek,mt8195-disp-mutex", .data = &mt8195_mutex_driver_data },
+ 	{ .compatible = "mediatek,mt8195-vpp-mutex",  .data = &mt8195_vpp_mutex_driver_data },
+-- 
+2.53.0
+

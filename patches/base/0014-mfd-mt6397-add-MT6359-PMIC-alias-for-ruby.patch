@@ -1,0 +1,249 @@
+From 4be509c4157238d861a6f72a27f8ce3a283c50ed Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 10:07:58 +0800
+Subject: [PATCH] mfd: mt6397: add MT6359 PMIC alias for ruby
+
+Map mediatek,mt6359-pmic to the MT6359 core and expose the bootloader-initialized regulator set; all always-on rails keep their boot state, no voltage constraints are applied.
+
+Safety-Review: docs/en/safety.md
+---
+ .../mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi | 201 +++++++++++++++++-
+ drivers/mfd/mt6397-core.c                     |   3 +
+ 2 files changed, 203 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+index 8890e2f86..071bdb7a2 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+@@ -734,7 +734,9 @@ pwrap@10026000 {
+ 
+ 		mt6359-pmic {
+ 			compatible = "mediatek,mt6359-pmic";
+-			status = "disabled";
++			interrupt-parent = <&pio>;
++			interrupts = <122 4>;
++			status = "okay";
+ 			mediatek,num-pmic-irqs = <0x91>;
+ 			mediatek,pmic-irqs = <0x00 0x00 0x01 0x00 0x02 0x00 0x03 0x00 0x04 0x00 0x05 0x00 0x06 0x00 0x07 0x00 0x08 0x00 0x09 0x00 0x10 0x01 0x11 0x01 0x12 0x01 0x13 0x01 0x14 0x01 0x15 0x01 0x16 0x01 0x17 0x01 0x18 0x01 0x19 0x01 0x1a 0x01 0x1b 0x01 0x1c 0x01 0x1d 0x01 0x1e 0x01 0x1f 0x01 0x20 0x01 0x21 0x01 0x22 0x01 0x23 0x01 0x24 0x01 0x25 0x01 0x26 0x01 0x27 0x01 0x28 0x01 0x29 0x01 0x2a 0x01 0x2b 0x01 0x2c 0x01 0x2d 0x01 0x30 0x02 0x31 0x02 0x32 0x02 0x33 0x02 0x34 0x02 0x35 0x02 0x40 0x03 0x50 0x04 0x51 0x04 0x52 0x04 0x53 0x04 0x54 0x04 0x57 0x04 0x58 0x04 0x59 0x04 0x5b 0x04 0x5c 0x04 0x60 0x04 0x62 0x04 0x63 0x04 0x64 0x04 0x70 0x05 0x71 0x05 0x72 0x05 0x73 0x05 0x74 0x05 0x75 0x05 0x76 0x05 0x77 0x05 0x78 0x05 0x79 0x05 0x80 0x06 0x85 0x06 0x86 0x06 0x87 0x06 0x90 0x07>;
+ 			interrupt-names = "vpu_oc", "vcore_oc", "vgpu11_oc", "vgpu12_oc", "vmodem_oc", "vproc1_oc", "vproc2_oc", "vs1_oc", "vs2_oc", "vpa_oc", "vfe28_oc", "vxo22_oc", "vrf18_oc", "vrf12_oc", "vefuse_oc", "vcn33_1_oc", "vcn33_2_oc", "vcn13_oc", "vcn18_oc", "va09_oc", "vcamio_oc", "va12_oc", "vaux18_oc", "vaud18_oc", "vio18_oc", "vsram_proc1_oc", "vsram_proc2_oc", "vsram_others_oc", "vsram_md_oc", "vemc_oc", "vsim1_oc", "vsim2_oc", "vusb_oc", "vrfck_oc", "vbbck_oc", "vbif28_oc", "vibr_oc", "vio28_oc", "vm18_oc", "vufs_oc", "pwrkey", "homekey", "pwrkey_r", "homekey_r", "ni_lbat_int", "chrdet_edge", "rtc", "fg_bat_h", "fg_bat_l", "fg_cur_h", "fg_cur_l", "fg_zcv", "fg_n_charge_l", "fg_iavg_h", "fg_iavg_l", "fg_discharge", "fg_charge", "baton_lv", "baton_bat_in", "baton_bat_out", "bif", "bat_h", "bat_l", "bat2_h", "bat2_l", "bat_temp_h", "bat_temp_l", "thr_h", "thr_l", "auxadc_imp", "nag_c_dltv", "audio", "accdet", "accdet_eint0", "accdet_eint1", "spi_cmd_alert";
+@@ -1129,6 +1131,203 @@ mt6359_misc {
+ 				compatible = "mediatek,mt6359p-misc";
+ 				base = <0x580>;
+ 			};
++			regulators {
++				buck_vs1 {
++					regulator-name = "buck_vs1";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				buck_vgpu11 {
++					regulator-name = "buck_vgpu11";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				buck_vmodem {
++					regulator-name = "buck_vmodem";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				buck_vpu {
++					regulator-name = "buck_vpu";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				buck_vcore {
++					regulator-name = "buck_vcore";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				buck_vs2 {
++					regulator-name = "buck_vs2";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				buck_vpa {
++					regulator-name = "buck_vpa";
++				};
++				buck_vproc2 {
++					regulator-name = "buck_vproc2";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				buck_vproc1 {
++					regulator-name = "buck_vproc1";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				buck_vgpu11_sshub {
++					regulator-name = "buck_vgpu11_sshub";
++				};
++				ldo_vaud18 {
++					regulator-name = "ldo_vaud18";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vsim1 {
++					regulator-name = "ldo_vsim1";
++				};
++				ldo_vibr {
++					regulator-name = "ldo_vibr";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vrf12 {
++					regulator-name = "ldo_vrf12";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vusb {
++					regulator-name = "ldo_vusb";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vsram_proc2 {
++					regulator-name = "ldo_vsram_proc2";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vio18 {
++					regulator-name = "ldo_vio18";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vcamio {
++					regulator-name = "ldo_vcamio";
++				};
++				ldo_vcn18 {
++					regulator-name = "ldo_vcn18";
++				};
++				ldo_vfe28 {
++					regulator-name = "ldo_vfe28";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vcn13 {
++					regulator-name = "ldo_vcn13";
++				};
++				ldo_vcn33_1 {
++					regulator-name = "ldo_vcn33_1";
++				};
++				ldo_vaux18 {
++					regulator-name = "ldo_vaux18";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vsram_others {
++					regulator-name = "ldo_vsram_others";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vefuse {
++					regulator-name = "ldo_vefuse";
++				};
++				ldo_vxo22 {
++					regulator-name = "ldo_vxo22";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vrfck_1 {
++					regulator-name = "ldo_vrfck_1";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vbif28 {
++					regulator-name = "ldo_vbif28";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vio28 {
++					regulator-name = "ldo_vio28";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vemc_1 {
++					regulator-name = "ldo_vemc_1";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vcn33_2 {
++					regulator-name = "ldo_vcn33_2";
++				};
++				ldo_va12 {
++					regulator-name = "ldo_va12";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_va09 {
++					regulator-name = "ldo_va09";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vrf18 {
++					regulator-name = "ldo_vrf18";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vsram_md {
++					regulator-name = "ldo_vsram_md";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vufs {
++					regulator-name = "ldo_vufs";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vm18 {
++					regulator-name = "ldo_vm18";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vbbck {
++					regulator-name = "ldo_vbbck";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vsram_proc1 {
++					regulator-name = "ldo_vsram_proc1";
++					regulator-always-on;
++					regulator-boot-on;
++				};
++				ldo_vsim2 {
++					regulator-name = "ldo_vsim2";
++				};
++				ldo_vsram_others_sshub {
++					regulator-name = "ldo_vsram_others_sshub";
++				};
++				ldo_vcn33_1_bt {
++					regulator-name = "ldo_vcn33_1_bt";
++				};
++				ldo_vcn33_1_wifi {
++					regulator-name = "ldo_vcn33_1_wifi";
++				};
++				ldo_vcn33_2_bt {
++					regulator-name = "ldo_vcn33_2_bt";
++				};
++				ldo_vcn33_2_wifi {
++					regulator-name = "ldo_vcn33_2_wifi";
++				};
++			};
+ 		};
+ 	};
+ 
+diff --git a/drivers/mfd/mt6397-core.c b/drivers/mfd/mt6397-core.c
+index 9ec951996..6cf9bf169 100644
+--- a/drivers/mfd/mt6397-core.c
++++ b/drivers/mfd/mt6397-core.c
+@@ -422,6 +422,9 @@ static const struct of_device_id mt6397_of_match[] = {
+ 	}, {
+ 		.compatible = "mediatek,mt6359",
+ 		.data = &mt6359_core,
++	}, {
++		.compatible = "mediatek,mt6359-pmic",
++		.data = &mt6359_core,
+ 	}, {
+ 		.compatible = "mediatek,mt6397",
+ 		.data = &mt6397_core,
+-- 
+2.53.0
+

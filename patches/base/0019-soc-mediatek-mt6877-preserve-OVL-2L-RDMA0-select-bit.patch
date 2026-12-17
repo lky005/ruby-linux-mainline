@@ -1,0 +1,25 @@
+From 3b9d6f0e895b94ed5a1548e1d60a78d18338025a Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 11:15:47 +0800
+Subject: [PATCH] soc: mediatek: mt6877: preserve OVL_2L RDMA0 select bit
+
+---
+ drivers/soc/mediatek/mt6877-mmsys.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/soc/mediatek/mt6877-mmsys.h b/drivers/soc/mediatek/mt6877-mmsys.h
+index e38d9c488..9a80b46e3 100644
+--- a/drivers/soc/mediatek/mt6877-mmsys.h
++++ b/drivers/soc/mediatek/mt6877-mmsys.h
+@@ -32,7 +32,7 @@ static const struct mtk_mmsys_routes mmsys_mt6877_routing_table[] = {
+ 		    MT6877_OVL0_2L_MOUT_TO_RDMA0),
+ 	MMSYS_ROUTE(OVL_2L, 0, RDMA, 0,
+ 		    MT6877_DISP_RDMA0_SEL_IN,
+-		    MT6877_RDMA0_SEL_IN_MASK,
++		    MT6877_RDMA0_SEL_IN_OVL0_2L,
+ 		    MT6877_RDMA0_SEL_IN_OVL0_2L),
+ 	MMSYS_ROUTE(OVL, 0, RDMA, 0,
+ 		    MT6877_DISP_OVL0_MOUT_EN,
+-- 
+2.53.0
+

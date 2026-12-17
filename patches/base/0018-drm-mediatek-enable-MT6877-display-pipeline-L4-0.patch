@@ -1,0 +1,139 @@
+From 7d3cda68da05192fe1e94e72ae11559782e57efe Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 11:06:52 +0800
+Subject: [PATCH] drm/mediatek: enable MT6877 display pipeline (L4.0)
+
+Add mt6877 mmsys/mutex DRM matches, rename the mainline DSI node away from the LK placeholder, keep stock display nodes as non-matching placeholders, and tune m16 DSC to 540x20.
+---
+ arch/arm64/boot/dts/mediatek/mt6877-display.dtsi     |  3 ++-
+ .../dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi    | 12 ++++++++----
+ drivers/gpu/drm/mediatek/mtk_ddp_comp.c              |  8 ++++----
+ drivers/gpu/drm/mediatek/mtk_drm_drv.c               |  4 ++++
+ 4 files changed, 18 insertions(+), 9 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+index 0a102fd3c..bff492021 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+@@ -106,7 +106,7 @@ mipi_tx0: mipi-tx@11e50000 {
+ 		clock-output-names = "mipi_tx0_pll";
+ 	};
+ 
+-	dsi: dsi@14013000 {
++	dsi: dsi-controller@14013000 {
+ 		compatible = "mediatek,mt6877-dsi";
+ 		reg = <0 0x14013000 0 0x1000>;
+ 		interrupts = <GIC_SPI 313 IRQ_TYPE_LEVEL_HIGH>;
+@@ -133,6 +133,7 @@ dsi_out: endpoint {
+ 		panel@0 {
+ 			compatible = "m16_36_02_0b_dsc_vdo,lcm";
+ 			reg = <0>;
++			mediatek,dsc;
+ 			reset-gpios = <&pio 40 0>;
+ 			vddi-gpios = <&pio 108 0>;
+ 			vdd-gpios = <&pio 167 0>;
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+index 071bdb7a2..2dc379e9d 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+@@ -1876,7 +1876,8 @@ disp_pwm0@1100e000 {
+ 
+ 	dispsys_config: dispsys_config@14000000 {
+ 		status = "disabled";
+-		compatible = "mediatek,mt8192-mmsys";
++		compatible = "mediatek,ruby-dispsys-placeholder";
++
+ 		reg = <0x00 0x14000000 0x00 0x1000>;
+ 		clock-num = <0x04>;
+ 		gce-client-names = "CLIENT_CFG0", "CLIENT_CFG1", "CLIENT_CFG2", "CLIENT_TRIG_LOOP0", "CLIENT_SUB_CFG0", "CLIENT_DSI_CFG0", "CLIENT_SEC_CFG0", "CLIENT_SEC_CFG1", "CLIENT_SEC_CFG2";
+@@ -1887,7 +1888,8 @@ dispsys_config: dispsys_config@14000000 {
+ 
+ 	disp_mutex@14001000 {
+ 		status = "disabled";
+-		compatible = "mediatek,mt8192-disp-mutex";
++		compatible = "mediatek,ruby-disp-mutex-placeholder";
++
+ 		reg = <0x00 0x14001000 0x00 0x1000>;
+ 	};
+ 
+@@ -2125,7 +2127,8 @@ disp_dither0@1400f000 {
+ 
+ 	disp_dsc_wrap@14012000 {
+ 		status = "disabled";
+-		compatible = "mediatek,mt6877-disp-dsc";
++		compatible = "mediatek,ruby-dsc-placeholder";
++
+ 		reg = <0x00 0x14012000 0x00 0x1000>;
+ 	};
+ 
+@@ -2139,7 +2142,8 @@ mipi_tx_config@11e50000 {
+ 	};
+ 
+ 	dsi0: dsi@14013000 {
+-		compatible = "mediatek,mt6877-dsi";
++		compatible = "mediatek,ruby-dsi-placeholder";
++
+ 		reg = <0x00 0x14013000 0x00 0x1000>;
+ 	};
+ 
+diff --git a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c b/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
+index 80e07c2ed..63daebf28 100644
+--- a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
++++ b/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
+@@ -236,7 +236,7 @@ static void mtk_dsc_config(struct device *dev, unsigned int w,
+ {
+ 	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+ 	unsigned int pic_group_width, slice_group_width, pic_height_ext_num;
+-	unsigned int slice_width = 540, slice_height = 40;
++	unsigned int slice_width = 540, slice_height = 20;
+ 	unsigned int bit_per_pixel = 128;
+ 	unsigned int chunk_size, pad_num, reg_val;
+ 
+@@ -273,7 +273,7 @@ static void mtk_dsc_config(struct device *dev, unsigned int w,
+ 		      &priv->cmdq_reg, priv->regs, DISP_REG_DSC_BUF_SIZE);
+ 
+ 	/* slice_mode=1, rgb_swap=0, init_delay_height=2 (stock MT6877) */
+-	mtk_ddp_write_mask(cmdq_pkt, BIT(0) | (2 << 8), &priv->cmdq_reg,
++	mtk_ddp_write_mask(cmdq_pkt, BIT(0) | (1 << 8), &priv->cmdq_reg,
+ 			   priv->regs, DISP_REG_DSC_MODE, 0xffff);
+ 	mtk_ddp_write(cmdq_pkt, 34, &priv->cmdq_reg, priv->regs,
+ 		      DISP_REG_DSC_CFG);
+@@ -290,11 +290,11 @@ static void mtk_dsc_config(struct device *dev, unsigned int w,
+ 		      DISP_REG_DSC_PPS0);
+ 	mtk_ddp_write(cmdq_pkt, 512 | (526 << 16), &priv->cmdq_reg, priv->regs,
+ 		      DISP_REG_DSC_PPS0 + 4);
+-	mtk_ddp_write(cmdq_pkt, 32 | (989 << 16), &priv->cmdq_reg, priv->regs,
++	mtk_ddp_write(cmdq_pkt, 32 | (488 << 16), &priv->cmdq_reg, priv->regs,
+ 		      DISP_REG_DSC_PPS0 + 8);
+ 	mtk_ddp_write(cmdq_pkt, 7 | (12 << 16), &priv->cmdq_reg, priv->regs,
+ 		      DISP_REG_DSC_PPS0 + 12);
+-	mtk_ddp_write(cmdq_pkt, 631 | (651 << 16), &priv->cmdq_reg, priv->regs,
++	mtk_ddp_write(cmdq_pkt, 1294 | (1302 << 16), &priv->cmdq_reg, priv->regs,
+ 		      DISP_REG_DSC_PPS0 + 16);
+ 	mtk_ddp_write(cmdq_pkt, 6144 | (4336 << 16), &priv->cmdq_reg,
+ 		      priv->regs, DISP_REG_DSC_PPS0 + 20);
+diff --git a/drivers/gpu/drm/mediatek/mtk_drm_drv.c b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+index 2fbfdd524..3149e010a 100644
+--- a/drivers/gpu/drm/mediatek/mtk_drm_drv.c
++++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+@@ -350,6 +350,8 @@ static const struct of_device_id mtk_drm_of_ids[] = {
+ 	  .data = &mt8188_vdosys0_driver_data},
+ 	{ .compatible = "mediatek,mt8188-vdosys1",
+ 	  .data = &mt8195_vdosys1_driver_data},
++	{ .compatible = "mediatek,mt6877-mmsys",
++	  .data = &mt8192_mmsys_driver_data},
+ 	{ .compatible = "mediatek,mt8192-mmsys",
+ 	  .data = &mt8192_mmsys_driver_data},
+ 	{ .compatible = "mediatek,mt8195-mmsys",
+@@ -756,6 +758,8 @@ static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
+ 	  .data = (void *)MTK_DISP_MUTEX },
+ 	{ .compatible = "mediatek,mt8188-disp-mutex",
+ 	  .data = (void *)MTK_DISP_MUTEX },
++	{ .compatible = "mediatek,mt6877-disp-mutex",
++	  .data = (void *)MTK_DISP_MUTEX },
+ 	{ .compatible = "mediatek,mt8192-disp-mutex",
+ 	  .data = (void *)MTK_DISP_MUTEX },
+ 	{ .compatible = "mediatek,mt8195-disp-mutex",
+-- 
+2.53.0
+

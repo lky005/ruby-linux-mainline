@@ -1,0 +1,139 @@
+From c131ebf297c486fa92e8538fe2e863413bebd7c6 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 18:03:41 +0800
+Subject: [PATCH] mailbox: mediatek: add MT6877 GCE (L4.3)
+
+Add the MT6877 GCE mailbox (10228000, 24 threads, shift 3) and wire the
+display mmsys to it: two mbox channels plus the 0x14000000 GCE client
+region.  This removes the mtk-mmsys "can't parse mboxes" warning and lets
+DRM use the CMDQ path.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ .../boot/dts/mediatek/mt6877-display.dtsi     |  3 ++
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi      | 14 +++++++
+ drivers/mailbox/mtk-cmdq-mailbox.c            |  8 ++++
+ include/dt-bindings/gce/mt6877-gce.h          | 39 +++++++++++++++++++
+ 4 files changed, 64 insertions(+)
+ create mode 100644 include/dt-bindings/gce/mt6877-gce.h
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+index dd4584da5..146ca413e 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+@@ -11,6 +11,9 @@ &soc {
+ 	mmsys: syscon@14000000 {
+ 		compatible = "mediatek,mt6877-mmsys", "syscon";
+ 		reg = <0 0x14000000 0 0x1000>;
++		mboxes = <&gce 0 CMDQ_THR_PRIO_HIGHEST>,
++			 <&gce 1 CMDQ_THR_PRIO_HIGHEST>;
++		mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0 0x1000>;
+ 		#clock-cells = <1>;
+ 		#reset-cells = <1>;
+ 	};
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index 648dd3fbc..bf80fc453 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include <dt-bindings/clock/mediatek,mt6877-clk.h>
++#include <dt-bindings/gce/mt6877-gce.h>
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
+ #include <dt-bindings/interrupt-controller/irq.h>
+ #include <dt-bindings/phy/phy.h>
+@@ -171,6 +172,19 @@ infracfg_ao: syscon@10001000 {
+ 			#reset-cells = <1>;
+ 		};
+ 
++		gce: mailbox@10228000 {
++			compatible = "mediatek,mt6877-gce";
++			reg = <0 0x10228000 0 0x4000>;
++			interrupts = <GIC_SPI 247 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 248 IRQ_TYPE_LEVEL_HIGH>;
++			#mbox-cells = <3>;
++			#gce-event-cells = <1>;
++			#gce-subsys-cells = <2>;
++			clocks = <&infracfg_ao CLK_IFRAO_GCE>,
++				 <&infracfg_ao CLK_IFRAO_GCE_26M>;
++			clock-names = "gce", "gce-timer";
++		};
++
+ 		apmixedsys: syscon@1000c000 {
+ 			compatible = "mediatek,mt6877-apmixedsys", "syscon";
+ 			reg = <0 0x1000c000 0 0x1000>;
+diff --git a/drivers/mailbox/mtk-cmdq-mailbox.c b/drivers/mailbox/mtk-cmdq-mailbox.c
+index 96462ca84..cfc2ad31a 100644
+--- a/drivers/mailbox/mtk-cmdq-mailbox.c
++++ b/drivers/mailbox/mtk-cmdq-mailbox.c
+@@ -828,6 +828,13 @@ static const struct gce_plat gce_plat_mt8188 = {
+ 	.gce_num = 2
+ };
+ 
++static const struct gce_plat gce_plat_mt6877 = {
++	.thread_nr = 24,
++	.shift = 3,
++	.control_by_sw = false,
++	.gce_num = 1
++};
++
+ static const struct gce_plat gce_plat_mt8192 = {
+ 	.thread_nr = 24,
+ 	.shift = 3,
+@@ -859,6 +866,7 @@ static const struct of_device_id cmdq_of_ids[] = {
+ 	{.compatible = "mediatek,mt8186-gce", .data = (void *)&gce_plat_mt8186},
+ 	{.compatible = "mediatek,mt8188-gce", .data = (void *)&gce_plat_mt8188},
+ 	{.compatible = "mediatek,mt8192-gce", .data = (void *)&gce_plat_mt8192},
++	{.compatible = "mediatek,mt6877-gce", .data = (void *)&gce_plat_mt6877},
+ 	{.compatible = "mediatek,mt8195-gce", .data = (void *)&gce_plat_mt8195},
+ 	{.compatible = "mediatek,mt8196-gce", .data = (void *)&gce_plat_mt8196},
+ 	{}
+diff --git a/include/dt-bindings/gce/mt6877-gce.h b/include/dt-bindings/gce/mt6877-gce.h
+new file mode 100644
+index 000000000..c23e592a9
+--- /dev/null
++++ b/include/dt-bindings/gce/mt6877-gce.h
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Copyright (c) 2019 MediaTek Inc.
++ */
++
++#ifndef _DT_BINDINGS_GCE_MT6877_H
++#define _DT_BINDINGS_GCE_MT6877_H
++
++/* assign timeout 0 also means default */
++#define CMDQ_NO_TIMEOUT		0xffffffff
++#define CMDQ_TIMEOUT_DEFAULT	1000
++
++/* GCE thread priority */
++#define CMDQ_THR_PRIO_LOWEST	0
++#define CMDQ_THR_PRIO_1		1
++#define CMDQ_THR_PRIO_2		2
++#define CMDQ_THR_PRIO_3		3
++#define CMDQ_THR_PRIO_4		4
++#define CMDQ_THR_PRIO_5		5
++#define CMDQ_THR_PRIO_6		6
++#define CMDQ_THR_PRIO_HIGHEST	7
++
++/* GCE subsys table */
++#define SUBSYS_1300XXXX		0
++#define SUBSYS_1400XXXX		1
++#define SUBSYS_1401XXXX		2
++#define SUBSYS_1402XXXX		3
++#define SUBSYS_1502XXXX		4
++#define SUBSYS_1880XXXX		5
++#define SUBSYS_1881XXXX		6
++#define SUBSYS_1882XXXX		7
++#define SUBSYS_1883XXXX		8
++#define SUBSYS_1884XXXX		9
++#define SUBSYS_1000XXXX		10
++#define SUBSYS_1001XXXX		11
++#define SUBSYS_1002XXXX		12
++#define SUBSYS_1003XXXX		13
++
++#endif /* _DT_BINDINGS_GCE_MT6877_H */
+-- 
+2.53.0
+

@@ -1,0 +1,101 @@
+From ff9aa12c965cfb0c674f85ee6cc3f5e940229dfc Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 20:09:49 +0800
+Subject: [PATCH] drm/panfrost: add Mali-G68 support for MT6877
+
+Backport of mainline 70456f05d4b6 ("drm/panfrost: add Mali-G68
+support", Linux 7.4-rc1), plus the MT6877 device entry:
+
+- hw_features_g68 aliases hw_features_g57
+- hw_issues_g68 / g68_r1p0 / g68_r1p1
+- GPU_MODEL(g68, 0x9004) with r1p0/r1p1 revisions
+- mediatek,mt6877-mali: 4 pm domains, FORCE_AARCH64_PGTABLE quirk
+
+Backport for the 7.3.7 baseline; not for upstream in this form.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/gpu/drm/panfrost/panfrost_drv.c      | 10 ++++++++++
+ drivers/gpu/drm/panfrost/panfrost_features.h |  2 ++
+ drivers/gpu/drm/panfrost/panfrost_gpu.c      |  4 ++++
+ drivers/gpu/drm/panfrost/panfrost_issues.h   |  8 ++++++++
+ 4 files changed, 24 insertions(+)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_drv.c b/drivers/gpu/drm/panfrost/panfrost_drv.c
+index 3eb5ca75d..052ea8367 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_drv.c
++++ b/drivers/gpu/drm/panfrost/panfrost_drv.c
+@@ -1152,6 +1152,15 @@ static const struct panfrost_compatible mediatek_mt8370_data = {
+ 	.gpu_quirks = BIT(GPU_QUIRK_FORCE_AARCH64_PGTABLE),
+ };
+ 
++static const struct panfrost_compatible mediatek_mt6877_data = {
++	.num_supplies = ARRAY_SIZE(default_supplies) - 1,
++	.supply_names = default_supplies,
++	.num_pm_domains = 4,
++	.pm_domain_names = mediatek_pm_domains,
++	.pm_features = BIT(GPU_PM_CLK_DIS) | BIT(GPU_PM_VREG_OFF),
++	.gpu_quirks = BIT(GPU_QUIRK_FORCE_AARCH64_PGTABLE),
++};
++
+ static const struct of_device_id dt_match[] = {
+ 	/* Set first to probe before the generic compatibles */
+ 	{ .compatible = "amlogic,meson-gxm-mali",
+@@ -1177,6 +1186,7 @@ static const struct of_device_id dt_match[] = {
+ 	{ .compatible = "mediatek,mt8188-mali", .data = &mediatek_mt8188_data },
+ 	{ .compatible = "mediatek,mt8192-mali", .data = &mediatek_mt8192_data },
+ 	{ .compatible = "mediatek,mt8370-mali", .data = &mediatek_mt8370_data },
++	{ .compatible = "mediatek,mt6877-mali", .data = &mediatek_mt6877_data },
+ 	{ .compatible = "allwinner,sun50i-h616-mali", .data = &default_pm_rt_data },
+ 	{}
+ };
+diff --git a/drivers/gpu/drm/panfrost/panfrost_features.h b/drivers/gpu/drm/panfrost/panfrost_features.h
+index 52f9d69f6..34c658471 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_features.h
++++ b/drivers/gpu/drm/panfrost/panfrost_features.h
+@@ -121,6 +121,8 @@ enum panfrost_hw_feature {
+ 	BIT_ULL(HW_FEATURE_IDVS_GROUP_SIZE) | \
+ 	BIT_ULL(HW_FEATURE_CLEAN_ONLY_SAFE))
+ 
++#define hw_features_g68 hw_features_g57
++
+ static inline bool panfrost_has_hw_feature(struct panfrost_device *pfdev,
+ 					   enum panfrost_hw_feature feat)
+ {
+diff --git a/drivers/gpu/drm/panfrost/panfrost_gpu.c b/drivers/gpu/drm/panfrost/panfrost_gpu.c
+index 5ef6897fc..377e3240b 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_gpu.c
++++ b/drivers/gpu/drm/panfrost/panfrost_gpu.c
+@@ -241,6 +241,10 @@ static const struct panfrost_model gpu_models[] = {
+ 	/* MediaTek MT8188 Mali-G57 MC3 */
+ 	GPU_MODEL(g57, 0x9093,
+ 		GPU_REV(g57, 0, 0)),
++
++	/* MediaTek MT6877 Mali-G68 MC4 */
++	GPU_MODEL(g68, 0x9004,
++		GPU_REV(g68, 1, 0), GPU_REV(g68, 1, 1)),
+ 	{0},
+ };
+ 
+diff --git a/drivers/gpu/drm/panfrost/panfrost_issues.h b/drivers/gpu/drm/panfrost/panfrost_issues.h
+index eb60cb836..dd39946bb 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_issues.h
++++ b/drivers/gpu/drm/panfrost/panfrost_issues.h
+@@ -265,6 +265,14 @@ enum panfrost_hw_issue {
+ #define hw_issues_g57_r0p0 (\
+ 	BIT_ULL(HW_ISSUE_TTRX_3485))
+ 
++#define hw_issues_g68 (\
++	BIT_ULL(HW_ISSUE_TTRX_2968_TTRX_3162))
++
++#define hw_issues_g68_r1p0 (\
++	BIT_ULL(HW_ISSUE_TTRX_3485))
++
++#define hw_issues_g68_r1p1 0
++
+ static inline bool panfrost_has_hw_issue(const struct panfrost_device *pfdev,
+ 					 enum panfrost_hw_issue issue)
+ {
+-- 
+2.53.0
+

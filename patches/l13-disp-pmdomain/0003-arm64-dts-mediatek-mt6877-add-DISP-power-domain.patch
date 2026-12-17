@@ -12,8 +12,9 @@ protection clear ack (-110).
 
 Signed-off-by: lky005 <lky005@users.noreply.github.com>
 ---
- .../arm64/boot/dts/mediatek/mt6877-display.dtsi | 17 +++++++++++++++++
- arch/arm64/boot/dts/mediatek/mt6877.dtsi        | 13 +++++++++++++
+
+ arch/arm64/boot/dts/mediatek/mt6877-display.dtsi | 17 +++++++++++++++++
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi         | 13 +++++++++++++
  2 files changed, 30 insertions(+)
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
@@ -157,12 +158,12 @@ index 2ce3e544e..e1608914f 100644
  		phy-names = "dphy";
  		#address-cells = <1>;
 diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
-index 79d07b151..8c6ee9428 100644
+index 652b12e11..7d4f3bd43 100644
 --- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
 +++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
-@@ -539,6 +539,19 @@ power-domain@6 {
+@@ -533,6 +533,19 @@ power-domain@5 {
+ 				reg = <5>;
  				#power-domain-cells = <0>;
- 				mediatek,infracfg = <&infracfg_ao>;
  			};
 +
 +			power-domain@7 {
@@ -180,6 +181,3 @@ index 79d07b151..8c6ee9428 100644
  		};
  
  		mfg_domain_supply: mfg-domain-supply {
--- 
-2.53.0
-

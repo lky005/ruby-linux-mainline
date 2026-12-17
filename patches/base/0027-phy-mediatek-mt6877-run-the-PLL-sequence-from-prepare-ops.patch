@@ -1,0 +1,75 @@
+From 6e355b804ab8269febae2f7fdbfad3aba072f5b6 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 18:50:16 +0800
+Subject: [PATCH] phy: mediatek: mt6877: run the PLL sequence from prepare ops
+
+clk_ops.enable runs in atomic context, so the usleep_range/msleep calls
+in the MT6877 PLL sequence raised "BUG: scheduling while atomic" on the
+deferred-probe worker and corrupted the display bring-up (black/garbled
+screen, occasional reboot).
+
+Move the whole PLL/lane programming plus the ACK polling and settle
+delays into clk_ops.prepare (sleepable, called by clk_prepare_enable),
+and the teardown into clk_ops.unprepare.  Keep the bootloader state if
+the PLL is already running, as the vendor driver does.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6877.c | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6877.c b/drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6877.c
+index c3887ac54..9561367f3 100644
+--- a/drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6877.c
++++ b/drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6877.c
+@@ -60,13 +60,19 @@ static void mtk_mipi_tx_switch_lanes(struct mtk_mipi_tx *mipi_tx, u32 value)
+ 	mtk_phy_update_bits(base + MIPITX_CK_SW_CTL_EN, FLD_DSI_SW_CTL_EN, value);
+ }
+ 
+-static int mtk_mipi_tx_pll_enable(struct clk_hw *hw)
++static int mtk_mipi_tx_pll_prepare(struct clk_hw *hw)
+ {
+ 	struct mtk_mipi_tx *mipi_tx = mtk_mipi_tx_from_clk_hw(hw);
+ 	void __iomem *base = mipi_tx->regs;
+ 	unsigned int rate, txdiv, txdiv0, i;
+ 	u32 pcw;
+ 
++	/* Keep the bootloader state if the PLL is already running. */
++	if (readl(base + MIPITX_PLL_CON1) & RG_DSI_PLL_EN) {
++		dev_dbg(mipi_tx->dev, "PLL already on\n");
++		return 0;
++	}
++
+ 	rate = mipi_tx->data_rate / 1000000;
+ 	dev_dbg(mipi_tx->dev, "enable: %u MHz\n", rate);
+ 
+@@ -129,11 +135,14 @@ static int mtk_mipi_tx_pll_enable(struct clk_hw *hw)
+ 	return 0;
+ }
+ 
+-static void mtk_mipi_tx_pll_disable(struct clk_hw *hw)
++static void mtk_mipi_tx_pll_unprepare(struct clk_hw *hw)
+ {
+ 	struct mtk_mipi_tx *mipi_tx = mtk_mipi_tx_from_clk_hw(hw);
+ 	void __iomem *base = mipi_tx->regs;
+ 
++	if (!(readl(base + MIPITX_PLL_CON1) & RG_DSI_PLL_EN))
++		return;
++
+ 	mtk_phy_clear_bits(base + MIPITX_PLL_CON1, RG_DSI_PLL_EN);
+ 	mtk_phy_clear_bits(base + MIPITX_SW_CTRL_CON4, BIT(0));
+ 
+@@ -153,8 +162,8 @@ static int mtk_mipi_tx_pll_determine_rate(struct clk_hw *hw,
+ }
+ 
+ static const struct clk_ops mtk_mipi_tx_pll_ops = {
+-	.enable = mtk_mipi_tx_pll_enable,
+-	.disable = mtk_mipi_tx_pll_disable,
++	.prepare = mtk_mipi_tx_pll_prepare,
++	.unprepare = mtk_mipi_tx_pll_unprepare,
+ 	.determine_rate = mtk_mipi_tx_pll_determine_rate,
+ 	.set_rate = mtk_mipi_tx_pll_set_rate,
+ 	.recalc_rate = mtk_mipi_tx_pll_recalc_rate,
+-- 
+2.53.0
+

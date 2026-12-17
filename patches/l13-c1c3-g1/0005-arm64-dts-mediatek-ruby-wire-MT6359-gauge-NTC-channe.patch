@@ -9,11 +9,12 @@ so it can decode battery temperature for OCV table selection.
 
 Signed-off-by: lky005 <lky005@users.noreply.github.com>
 ---
+
  arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts | 10 ++++++++++
  1 file changed, 10 insertions(+)
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
-index 53fdda12c..8f1953f4c 100644
+index 56eb5d3db..354887713 100644
 --- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
 +++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
 @@ -8,6 +8,8 @@
@@ -25,10 +26,10 @@ index 53fdda12c..8f1953f4c 100644
  #include <dt-bindings/interrupt-controller/irq.h>
  #include <dt-bindings/pinctrl/mt6877-pinfunc.h>
  #include <dt-bindings/thermal/mediatek,lvts-thermal.h>
-@@ -685,3 +687,11 @@ mcupm_share: reserve-memory-mcupm_share {
- 		 <&infracfg_ao CLK_IFRAO_APDMA>;
- 	clock-names = "btifc", "apdmac";
- };
+@@ -619,3 +621,11 @@ mcupm_share: reserve-memory-mcupm_share {
+  * driver builds no cpufreq policy for it, so the firmware keeps it parked at
+  * the LK frequency.
+  */
 +
 +/* L13-G1: battery NTC temperature for the fuel gauge OCV table. */
 +&{/pwrap@10026000/mt6359-pmic/gauge} {
@@ -37,6 +38,3 @@ index 53fdda12c..8f1953f4c 100644
 +		      <&mt6359auxadc MT6359_AUXADC_VBIF>;
 +	io-channel-names = "voltage", "temp", "vbif";
 +};
--- 
-2.53.0
-

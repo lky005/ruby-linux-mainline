@@ -1,0 +1,23 @@
+From bbdf68ab15280a4ae507cfb8eaaf3510b2231889 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 17:25:14 +0800
+Subject: [PATCH] clk: mediatek: mt6877-mm: add missing trailing newline
+
+---
+ drivers/clk/mediatek/clk-mt6877-mm.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/clk/mediatek/clk-mt6877-mm.c b/drivers/clk/mediatek/clk-mt6877-mm.c
+index 1825715c0..7aa7b1933 100644
+--- a/drivers/clk/mediatek/clk-mt6877-mm.c
++++ b/drivers/clk/mediatek/clk-mt6877-mm.c
+@@ -84,4 +84,4 @@ static struct platform_driver clk_mt6877_mm_drv = {
+ module_platform_driver(clk_mt6877_mm_drv);
+ 
+ MODULE_DESCRIPTION("MediaTek MT6877 MultiMedia clocks driver");
+-MODULE_LICENSE("GPL");
+\ No newline at end of file
++MODULE_LICENSE("GPL");
+-- 
+2.53.0
+

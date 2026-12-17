@@ -15,7 +15,7 @@
 | 显示面板 | `m16_36_02_0b` DSI/DSC VDO 面板，60/120Hz | 面板 compatible、时序、DSC 与 GPIO 均按该面板写死 |
 | 触摸 | SPI3 上的 Goodix GT9916R | 其他触摸控制器/GPIO 未覆盖 |
 | PMIC / 充电 / 电量计 | MT6359P、MT6360（充电只读）、i2c11 上的 TI BQ28Z610 | 不同 PMIC、充电或电量计接线未验证 |
-| 连通 | MT6635 combo（Wi-Fi + 蓝牙） | 需要匹配的固件/NVRAM 文件，仓库不包含 |
+| 连通 | MT6635 combo（Wi-Fi + 蓝牙） | 仅在本地私有构建中验证；公开仓未纳入原厂 connectivity G0 栈，仓库也不包含匹配的固件/NVRAM 文件 |
 | 存储 | UFS，在 256GB 版本上验证 | 分区布局、`nvdata` label/设备路径与 rootfs 写入位置为设备相关 |
 | 内存布局 | 设备相关的 reserved-memory、CMA 与 ramoops 区域 | 更换 RAM 容量或保留内存布局需修改 DTS 并重新验证 |
 | 主机 / 工具链 | WSL2 Ubuntu 26.04、aarch64-linux-gnu-gcc 15.2.0、dtc 1.7.2 | 其他主机/工具链可能可用但未验证 |
@@ -28,6 +28,7 @@
 | 内核驱动与 binding | 已在补丁系列实现 | 主线风格补丁，尚未提交上游 |
 | 板级 DTS 与设备树片段 | 已实现，设备相关 | 寄存器基址、GPIO、IRQ、时钟、供电、OPP 与温控值均按 `ruby` 写死 |
 | LK 启动适配 | 已实现，本地专用 | `dtbo-wrap.sh`、`pack-boot.py`、`mt6877-xiaomi-ruby-lk-adapt.dtsi` 实现原厂 LK 约束（固定长度 gzip kernel 槽、arm64 shim、非空 ramdisk 槽、DTBO 容器）；不可上游 |
+| 原厂 connectivity G0 栈 | 公开仓未纳入 | 原厂 CONNAC2X SOC5_0 Wi-Fi/蓝牙栈包含限制性/无授权文件，因此未纳入公开仓；依赖它的 10 个补丁也从 `patches/` 剔除。Wi-Fi/蓝牙状态仅指本地私有构建验证 |
 | GPU OPP / EEMGPU | 已实现，策略固定 | 启动时做一次 EEMGPU 校准；950MHz 有写死的 700mV 下限；未实现连续温度/老化监测 |
 | 温控策略 | 已实现，阈值固定 | 75°C passive trip + 10°C 迟滞、113.5°C critical trip、117°C LVTS 硬件保护 |
 | CPU 调频 | 已通过 MCUPM 实现 | 小核 500–2000MHz、大核 650–2600MHz；capacity-dmips 值写死 |
@@ -53,6 +54,7 @@
 - 本仓库不包含 Wi-Fi/蓝牙二进制固件、MCUPM 固件、NVRAM 校准文件或其他私有 blob；只跟踪源码、补丁、脚本和文本文档。
 - 脚本/文档中的固件名称与路径（例如 `/lib/firmware/mediatek/mt6895/`、`WIFI`、`WIFI_CUSTOM`、`conninfra.cfg`）只是引用。`tools/rootfs/build-rootfs.sh` 从你提供的外部 `FIRMWARE_DIR`/`NVRAM_DIR` 复制固件与 NVRAM；`ruby-nvram-import.sh` 读取设备自身的 `nvdata` 分区。
 - 本仓库的 `GPL-2.0-only` 只适用于项目自身源码与补丁。厂商固件、NVRAM/校准数据和原厂固件镜像受各自厂商/许可证条款约束，GPL-2.0 不会授予其再分发权。请从自己的设备或授权来源获取，未经许可不要再分发。
+- 原厂 connectivity G0 栈未纳入本公开仓库：其中部分文件带有严格限制或无授权声明（例如 MediaTek “strictly prohibited except in accordance with a Software License Agreement” 条款、`tkip_mic.c` 中的 Inprocomm 限制条款，以及无授权声明的 CODA 自动生成头文件）。依赖该栈的 10 个补丁也已剔除；Wi-Fi/蓝牙仅在本地私有构建中验证。
 
 ## 第三方软件与补丁
 

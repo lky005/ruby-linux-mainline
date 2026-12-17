@@ -1,0 +1,46 @@
+From 05535911ba28367c0fff2799b3072bc214f02ce4 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 14:47:06 +0800
+Subject: [PATCH] drm/mediatek: drop DSC bring-up register dumps
+
+The DSC config/start paths still print register dumps on every enable.
+They were useful during the L4 DSC bring-up but are noise now; remove
+them.
+---
+ drivers/gpu/drm/mediatek/mtk_ddp_comp.c | 13 -------------
+ 1 file changed, 13 deletions(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c b/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
+index f93085465..df2b7ec01 100644
+--- a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
++++ b/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
+@@ -333,9 +333,6 @@ static void mtk_dsc_config(struct device *dev, unsigned int w,
+ 		      DISP_REG_DSC_PPS0 + 72);
+ 	mtk_ddp_write(cmdq_pkt, 0x0000d1ed, &priv->cmdq_reg, priv->regs,
+ 		      DISP_REG_DSC_PPS0 + 76);
+-
+-	dev_info(dev, "DSC enabled: %ux%u slice %ux%u chunk %u\n",
+-		 w, h, slice_width, slice_height, chunk_size);
+ }
+ 
+ static void mtk_dsc_start(struct device *dev)
+@@ -353,16 +350,6 @@ static void mtk_dsc_start(struct device *dev)
+ 	mtk_ddp_write_mask(NULL, 0x4000, &priv->cmdq_reg,
+ 			   priv->regs, DISP_REG_DSC_CON,
+ 			   DSC_EMPTY_FLAG_SEL);
+-
+-	dev_info(dev, "DSC con=%08x pic=%08x/%08x slice=%08x/%08x pps0=%08x pps1=%08x shadow=%08x\n",
+-		 readl(priv->regs + DISP_REG_DSC_CON),
+-		 readl(priv->regs + DISP_REG_DSC_PIC_W),
+-		 readl(priv->regs + DISP_REG_DSC_PIC_H),
+-		 readl(priv->regs + DISP_REG_DSC_SLICE_W),
+-		 readl(priv->regs + DISP_REG_DSC_SLICE_H),
+-		 readl(priv->regs + DISP_REG_DSC_PPS0),
+-		 readl(priv->regs + DISP_REG_DSC_PPS0 + 4),
+-		 readl(priv->regs + DISP_REG_DSC_SHADOW));
+ }
+ 
+ static void mtk_dsc_stop(struct device *dev)
+-- 
+2.53.0
+

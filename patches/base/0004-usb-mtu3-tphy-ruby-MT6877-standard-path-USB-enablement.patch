@@ -1,0 +1,117 @@
+From 7e130ca5be45b9d0051bdb588639c4bb8d126b7f Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 01:03:15 +0800
+Subject: [PATCH] usb: mtu3/tphy: ruby MT6877 standard-path USB enablement
+
+---
+ drivers/phy/mediatek/phy-mtk-tphy.c | 30 +++++++++++++++++++++++++++++
+ drivers/usb/mtu3/mtu3.h             |  1 +
+ drivers/usb/mtu3/mtu3_core.c        |  8 ++++++++
+ drivers/usb/mtu3/mtu3_plat.c        |  1 +
+ 4 files changed, 40 insertions(+)
+
+diff --git a/drivers/phy/mediatek/phy-mtk-tphy.c b/drivers/phy/mediatek/phy-mtk-tphy.c
+index acf506529..c792b510c 100644
+--- a/drivers/phy/mediatek/phy-mtk-tphy.c
++++ b/drivers/phy/mediatek/phy-mtk-tphy.c
+@@ -864,6 +864,30 @@ static void u2_phy_instance_init(struct mtk_tphy *tphy,
+ 	dev_dbg(tphy->dev, "%s(%d)\n", __func__, index);
+ }
+ 
++static void mt6877_ruby_usb_quirk(struct mtk_phy_instance *instance)
++{
++	void __iomem *com = instance->u2_banks.com;
++	void __iomem *gpio;
++	u32 v;
++
++	/* XNU ruby golden ACR5 extra bits (bit30/bit23) */
++	mtk_phy_set_bits(com + U3P_USBPHYACR5, BIT(30) | BIT(23));
++
++	/* PS5169 enable on GPIO121 (bank3 bit25, pinmux fn 0) */
++	gpio = ioremap(0x10005000, 0x1000);
++	if (!gpio)
++		return;
++	v = readl(gpio + 0x3f0);
++	writel(v & ~(0xfu << 4), gpio + 0x3f0);
++	v = readl(gpio + 0x030);
++	writel(v | BIT(25), gpio + 0x030);
++	v = readl(gpio + 0x130);
++	writel(v | BIT(25), gpio + 0x130);
++	pr_info("mt6877 ps5169 gpio121: pinmux=%08x dir3=%08x do3=%08x\n",
++		readl(gpio + 0x3f0), readl(gpio + 0x030), readl(gpio + 0x130));
++	iounmap(gpio);
++}
++
+ static void u2_phy_instance_power_on(struct mtk_tphy *tphy,
+ 	struct mtk_phy_instance *instance)
+ {
+@@ -883,6 +907,12 @@ static void u2_phy_instance_power_on(struct mtk_tphy *tphy,
+ 
+ 		mtk_phy_set_bits(com + U3P_U2PHYDTM0, P2C_RG_SUSPENDM | P2C_FORCE_SUSPENDM);
+ 	}
++	if (device_property_read_bool(&instance->phy->dev,
++				      "mediatek,ruby-usb-quirk")) {
++		mt6877_ruby_usb_quirk(instance);
++		pr_info("mt6877 usb quirk: acr5=%08x\n",
++			readl(com + U3P_USBPHYACR5));
++	}
+ 	dev_dbg(tphy->dev, "%s(%d)\n", __func__, index);
+ }
+ 
+diff --git a/drivers/usb/mtu3/mtu3.h b/drivers/usb/mtu3/mtu3.h
+index ba5a63669..a04d3bc83 100644
+--- a/drivers/usb/mtu3/mtu3.h
++++ b/drivers/usb/mtu3/mtu3.h
+@@ -257,6 +257,7 @@ struct ssusb_mtk {
+ 	int wakeup_irq;
+ 	/* common power & clock */
+ 	struct regulator *vusb33;
++	bool force_vbus;
+ 	struct clk_bulk_data clks[BULK_CLKS_CNT];
+ 	/* otg */
+ 	struct otg_switch_mtk otg_switch;
+diff --git a/drivers/usb/mtu3/mtu3_core.c b/drivers/usb/mtu3/mtu3_core.c
+index 4d1ef06c5..0052768c1 100644
+--- a/drivers/usb/mtu3/mtu3_core.c
++++ b/drivers/usb/mtu3/mtu3_core.c
+@@ -353,10 +353,15 @@ void mtu3_dev_on_off(struct mtu3 *mtu, int is_on)
+ void mtu3_start(struct mtu3 *mtu)
+ {
+ 	void __iomem *mbase = mtu->mac_base;
++	int i;
+ 
+ 	dev_dbg(mtu->dev, "%s devctl 0x%x\n", __func__,
+ 		mtu3_readl(mbase, U3D_DEVICE_CONTROL));
+ 
++	if (mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL)
++		for (i = 0; i < mtu->ssusb->num_phys; i++)
++			phy_set_mode(mtu->ssusb->phys[i], PHY_MODE_USB_DEVICE);
++
+ 	mtu3_dev_power_on(mtu);
+ 	mtu3_csr_init(mtu);
+ 	mtu3_set_speed(mtu, mtu->speed);
+@@ -661,6 +666,9 @@ static void mtu3_regs_init(struct mtu3 *mtu)
+ 	mtu3_writel(mbase, U3D_DEVICE_CONF, 0);
+ 	/* vbus detected by HW */
+ 	mtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
++	/* no Type-C/PD controller: force the VBUS session (vendor property) */
++	if (mtu->ssusb->force_vbus)
++		mtu3_setbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
+ 	/* use new QMU format when HW version >= 0x1003 */
+ 	if (mtu->gen2cp)
+ 		mtu3_writel(mbase, U3D_QFCR, ~0x0);
+diff --git a/drivers/usb/mtu3/mtu3_plat.c b/drivers/usb/mtu3/mtu3_plat.c
+index b4f4c776a..35e8389d1 100644
+--- a/drivers/usb/mtu3/mtu3_plat.c
++++ b/drivers/usb/mtu3/mtu3_plat.c
+@@ -272,6 +272,7 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
+ 		ssusb->dr_mode = USB_DR_MODE_OTG;
+ 
+ 	of_property_read_u32(node, "mediatek,u3p-dis-msk", &ssusb->u3p_dis_msk);
++	ssusb->force_vbus = of_property_read_bool(node, "mediatek,force-vbus");
+ 
+ 	if (ssusb->dr_mode == USB_DR_MODE_PERIPHERAL)
+ 		goto out;
+-- 
+2.53.0
+

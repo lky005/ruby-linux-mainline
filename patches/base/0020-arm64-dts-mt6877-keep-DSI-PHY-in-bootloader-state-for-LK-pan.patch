@@ -1,0 +1,27 @@
+From 63d00feec079607685f0d2cf6e2f6932e724bd0a Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 11:37:02 +0800
+Subject: [PATCH] arm64: dts: mt6877: keep DSI PHY in bootloader state for LK
+ panel
+
+Use clk26m for engine/digital/hs clocks like the old M4.2 bring-up; mipi-tx phy_power_on then fails with -22 and leaves the LK-programmed PHY intact instead of reprogramming it with mt8183 data.
+---
+ arch/arm64/boot/dts/mediatek/mt6877-display.dtsi | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+index bff492021..d52b98397 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+@@ -110,7 +110,7 @@ dsi: dsi-controller@14013000 {
+ 		compatible = "mediatek,mt6877-dsi";
+ 		reg = <0 0x14013000 0 0x1000>;
+ 		interrupts = <GIC_SPI 313 IRQ_TYPE_LEVEL_HIGH>;
+-		clocks = <&clk26m>, <&clk26m>, <&mipi_tx0>;
++		clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+ 		clock-names = "engine", "digital", "hs";
+ 		phys = <&mipi_tx0>;
+ 		phy-names = "dphy";
+-- 
+2.53.0
+

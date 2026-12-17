@@ -18,9 +18,11 @@
 git clone --depth 1 --branch v7.3.7 <linux-stable-url> /path/to/ruby-linux-src
 cd /path/to/ruby-linux-src
 
-# 按 patches/README.md 应用所需补丁系列。
-git apply --check /path/to/ruby-linux/patches/<series>/*.patch
-git am /path/to/ruby-linux/patches/<series>/*.patch
+# 按 patches/series.order 的明确顺序应用公开补丁系列。
+while IFS= read -r rel; do
+    [ -z "$rel" ] && continue
+    git apply --whitespace=nowarn "/path/to/ruby-linux/patches/$rel"
+done < /path/to/ruby-linux/patches/series.order
 
 # 合并配置片段。
 ./scripts/kconfig/merge_config.sh -m -O /path/to/ruby-linux-build \
@@ -33,6 +35,8 @@ make O=/path/to/ruby-linux-build ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
 make O=/path/to/ruby-linux-build ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
     DTC_FLAGS="-@" -j"$(nproc)" mediatek/mt6877-xiaomi-ruby.dtb
 ```
+
+公开仓 CI 使用同一流程：`.github/workflows/kernel.yml` 在 `ubuntu-26.04`（x86_64 交叉编译）构建 `Image` 与 `ruby` DTB；`.github/workflows/mesa.yml` 在 `ubuntu-26.04-arm` 上原生构建 Mesa 26.3.2 并应用 `patches/s8-mesa/0001`。原厂 connectivity G0 栈未纳入本公开仓（见 [compatibility.md](compatibility.md)），Wi-Fi/蓝牙仅在本地私有构建中验证。
 
 刷机前校验单个 DTB 与 binding：
 

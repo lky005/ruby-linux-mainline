@@ -1,0 +1,172 @@
+From 7fbd3e52bc31861182616112b4d4a3be6ce42ef4 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 18:50:16 +0800
+Subject: [PATCH] drm/panel: m16_36_02_0b: wake the panel in enable, add
+ bring-up knobs
+
+A modeset off/on pair may come without unprepare: the panel was
+suspended in disable() and never reinitialized, leaving a black screen.
+Send sleep-out/display-on plus brightness from enable() when suspended.
+
+Also expose raw brightness/cmd/status/id attributes for bring-up:
+runtime 0x51 brightness testing, arbitrary short DCS writes and DCS
+readback (0x0A power mode, 0x04 ID).  Marked for removal at L8.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/gpu/drm/panel/panel-m16-36-02-0b.c | 104 +++++++++++++++++++++
+ 1 file changed, 104 insertions(+)
+
+diff --git a/drivers/gpu/drm/panel/panel-m16-36-02-0b.c b/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
+index e109e2689..5395365c4 100644
+--- a/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
++++ b/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
+@@ -34,6 +34,7 @@ struct m16_panel {
+ 	struct regulator *vibr30;
+ 	bool prepared;
+ 	bool enabled;
++	bool suspended;
+ };
+ 
+ struct m16_cmd {
+@@ -348,6 +349,18 @@ static int m16_panel_prepare(struct drm_panel *panel)
+ static int m16_panel_enable(struct drm_panel *panel)
+ {
+ 	struct m16_panel *ctx = container_of(panel, struct m16_panel, panel);
++	static const u8 wakeup[] = { 0x11 };
++	static const u8 display_on[] = { 0x29 };
++	static const u8 brightness[] = { 0x51, 0x0F, 0xFF };
++
++	/* A modeset off/on pair may come without unprepare; wake the panel. */
++	if (ctx->suspended) {
++		m16_panel_write(ctx, wakeup, sizeof(wakeup));
++		msleep(120);
++		m16_panel_write(ctx, display_on, sizeof(display_on));
++		m16_panel_write(ctx, brightness, sizeof(brightness));
++		ctx->suspended = false;
++	}
+ 
+ 	ctx->enabled = true;
+ 	return 0;
+@@ -364,6 +377,7 @@ static int m16_panel_disable(struct drm_panel *panel)
+ 	m16_panel_push(ctx, m16_suspend_seq, ARRAY_SIZE(m16_suspend_seq));
+ 
+ 	ctx->enabled = false;
++	ctx->suspended = true;
+ 	return 0;
+ }
+ 
+@@ -377,6 +391,7 @@ static int m16_panel_unprepare(struct drm_panel *panel)
+ 	m16_panel_power_off(ctx);
+ 	ctx->prepared = false;
+ 	ctx->enabled = false;
++	ctx->suspended = false;
+ 
+ 	return 0;
+ }
+@@ -389,6 +404,91 @@ static const struct drm_panel_funcs m16_panel_funcs = {
+ 	.get_modes = m16_panel_get_modes,
+ };
+ 
++/* Bring-up aid: raw 0x51 brightness write for live format checking. */
++static ssize_t brightness_store(struct device *dev,
++				struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	struct m16_panel *ctx = dev_get_drvdata(dev);
++	u8 seq[3];
++	unsigned int val;
++	int ret;
++
++	if (kstrtouint(buf, 0, &val))
++		return -EINVAL;
++
++	seq[0] = 0x51;
++	seq[1] = val >> 8;
++	seq[2] = val & 0xff;
++	ret = m16_panel_write(ctx, seq, sizeof(seq));
++	if (ret)
++		return ret;
++
++	return count;
++}
++static DEVICE_ATTR_WO(brightness);
++
++static ssize_t cmd_store(struct device *dev, struct device_attribute *attr,
++			 const char *buf, size_t count)
++{
++	struct m16_panel *ctx = dev_get_drvdata(dev);
++	u8 data[16];
++	unsigned int val;
++	int i = 0;
++
++	while (*buf && i < ARRAY_SIZE(data)) {
++		if (*buf == ' ') {
++			buf++;
++			continue;
++		}
++		val = simple_strtoul(buf, (char **)&buf, 16);
++		data[i++] = val;
++	}
++	if (!i)
++		return -EINVAL;
++
++	m16_panel_write(ctx, data, i);
++	return count;
++}
++static DEVICE_ATTR_WO(cmd);
++
++static ssize_t status_show(struct device *dev, struct device_attribute *attr,
++			   char *out)
++{
++	struct m16_panel *ctx = dev_get_drvdata(dev);
++	u8 data[8] = {0};
++	int ret;
++
++	ret = mipi_dsi_dcs_read(ctx->dsi, 0x0A, data, sizeof(data));
++	if (ret < 0)
++		return ret;
++	return sysfs_emit(out, "%d %*ph\n", ret, ret, data);
++}
++static DEVICE_ATTR_RO(status);
++
++static ssize_t id_show(struct device *dev, struct device_attribute *attr,
++		       char *out)
++{
++	struct m16_panel *ctx = dev_get_drvdata(dev);
++	u8 data[3] = {0};
++	int ret;
++
++	ret = mipi_dsi_dcs_read(ctx->dsi, 0x04, data, sizeof(data));
++	if (ret < 0)
++		return ret;
++	return sysfs_emit(out, "%d %*ph\n", ret, ret, data);
++}
++static DEVICE_ATTR_RO(id);
++
++static struct attribute *m16_panel_attrs[] = {
++	&dev_attr_brightness.attr,
++	&dev_attr_cmd.attr,
++	&dev_attr_status.attr,
++	&dev_attr_id.attr,
++	NULL
++};
++ATTRIBUTE_GROUPS(m16_panel);
++
+ static int m16_panel_probe(struct mipi_dsi_device *dsi)
+ {
+ 	struct device *dev = &dsi->dev;
+@@ -402,6 +502,10 @@ static int m16_panel_probe(struct mipi_dsi_device *dsi)
+ 		return PTR_ERR(ctx);
+ 
+ 	ctx->dsi = dsi;
++	dev_set_drvdata(dev, ctx);
++	ret = devm_device_add_group(dev, &m16_panel_group);
++	if (ret)
++		return ret;
+ 	/* The DSI host must be prepared before the panel is prepared. */
+ 	ctx->panel.prepare_prev_first = true;
+ 
+-- 
+2.53.0
+

@@ -1,0 +1,98 @@
+From 18c3776c7bab005076b98d14dab7c87bb70b5055 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 08:37:00 +0800
+Subject: [PATCH] arm64: dts: mediatek: mt6877/ruby add UFS host, M-PHY, and
+ fixed rails
+
+---
+ .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  | 24 ++++++++++++++++
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi      | 28 +++++++++++++++++++
+ 2 files changed, 52 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index 2cdacfcc2..510458573 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -41,6 +41,20 @@ ramoops@48090000 {
+ 			no-map;
+ 		};
+ 	};
++
++	vufs_vcc_reg: regulator-vufs-vcc {
++		compatible = "regulator-fixed";
++		regulator-name = "vufs-vcc";
++		regulator-always-on;
++		regulator-boot-on;
++	};
++
++	vufs_vccq2_reg: regulator-vufs-vccq2 {
++		compatible = "regulator-fixed";
++		regulator-name = "vufs-vccq2";
++		regulator-always-on;
++		regulator-boot-on;
++	};
+ };
+ 
+ &uart0 {
+@@ -64,3 +78,13 @@ &ssusb {
+ 	maximum-speed = "high-speed";
+ 	status = "okay";
+ };
++
++&ufsphy {
++	status = "okay";
++};
++
++&ufshci {
++	vcc-supply = <&vufs_vcc_reg>;
++	vccq2-supply = <&vufs_vccq2_reg>;
++	status = "okay";
++};
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index aaa330c64..1084f59ba 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -168,6 +168,7 @@ infracfg_ao: syscon@10001000 {
+ 			compatible = "mediatek,mt6877-infracfg_ao", "syscon";
+ 			reg = <0 0x10001000 0 0x1000>;
+ 			#clock-cells = <1>;
++			#reset-cells = <1>;
+ 		};
+ 
+ 		apmixedsys: syscon@1000c000 {
+@@ -223,5 +224,32 @@ u3port0: usb-phy@700 {
+ 				#phy-cells = <1>;
+ 			};
+ 		};
++
++		ufsphy: ufs-phy@11fa0000 {
++			compatible = "mediatek,mt6877-ufsphy",
++				     "mediatek,mt8183-ufsphy";
++			reg = <0 0x11fa0000 0 0xc000>;
++			clocks = <&infracfg_ao CLK_IFRAO_UNIPRO_SYSCLK>,
++				 <&infracfg_ao CLK_IFRAO_UFS_MP_SAP_BCLK>;
++			clock-names = "unipro", "mp";
++			#phy-cells = <0>;
++			status = "disabled";
++		};
++
++		ufshci: ufs@11270000 {
++			compatible = "mediatek,mt8183-ufshci";
++			reg = <0 0x11270000 0 0x2300>;
++			interrupts = <GIC_SPI 137 IRQ_TYPE_LEVEL_HIGH>;
++			phys = <&ufsphy>;
++			clocks = <&infracfg_ao CLK_IFRAO_UFS>;
++			clock-names = "ufs";
++			freq-table-hz = <0 0>;
++			resets = <&infracfg_ao 0>,
++				 <&infracfg_ao 1>,
++				 <&infracfg_ao 2>;
++			reset-names = "hci_rst", "unipro_rst", "crypto_rst";
++			mediatek,ufs-disable-mcq;
++			status = "disabled";
++		};
+ 	};
+ };
+-- 
+2.53.0
+

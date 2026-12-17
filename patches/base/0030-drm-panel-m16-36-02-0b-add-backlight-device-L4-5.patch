@@ -1,0 +1,145 @@
+From 25b871a55d1a76fae555cb63acc01241e870c29c Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 19:39:49 +0800
+Subject: [PATCH] drm/panel: m16_36_02_0b: add backlight device (L4.5)
+
+Register a raw backlight device (max 4095) that maps to DCS 0x51 and
+program it in prepare and on runtime updates.  Avoid the DCS I/O in
+enable(): a 0x51 write right after video start made the DSI host stop
+and restart the stream, which garbled this panel.  The disable path
+programs brightness 0 before the suspend sequence.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/gpu/drm/panel/panel-m16-36-02-0b.c | 55 ++++++++++++++++++++--
+ 1 file changed, 51 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-m16-36-02-0b.c b/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
+index 5395365c4..4134eb569 100644
+--- a/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
++++ b/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
+@@ -7,7 +7,9 @@
+  * The DSC PPS itself is programmed by the MT6877 DSI/DSC code.
+  */
+ 
++#include <linux/backlight.h>
+ #include <linux/delay.h>
++#include <linux/fb.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+@@ -32,6 +34,8 @@ struct m16_panel {
+ 	struct gpio_desc *vddi_gpio;
+ 	struct gpio_desc *vdd_gpio;
+ 	struct regulator *vibr30;
++	struct backlight_device *bl;
++	unsigned int bl_level;
+ 	bool prepared;
+ 	bool enabled;
+ 	bool suspended;
+@@ -232,6 +236,32 @@ static int m16_panel_push(struct m16_panel *ctx, const struct m16_cmd *seq,
+ 	return 0;
+ }
+ 
++static int m16_panel_set_brightness(struct m16_panel *ctx, unsigned int level)
++{
++	u8 seq[3] = { 0x51, level >> 8, level & 0xff };
++
++	return m16_panel_write(ctx, seq, sizeof(seq));
++}
++
++static int m16_bl_update_status(struct backlight_device *bl)
++{
++	struct m16_panel *ctx = bl_get_data(bl);
++	unsigned int level = bl->props.brightness;
++
++	if (bl->props.power != FB_BLANK_UNBLANK)
++		level = 0;
++	ctx->bl_level = level;
++
++	if (!ctx->prepared || !ctx->enabled)
++		return 0;
++
++	return m16_panel_set_brightness(ctx, level);
++}
++
++static const struct backlight_ops m16_bl_ops = {
++	.update_status = m16_bl_update_status,
++};
++
+ static int m16_panel_power_on(struct m16_panel *ctx)
+ {
+ 	int ret;
+@@ -307,7 +337,6 @@ static int m16_panel_get_modes(struct drm_panel *panel,
+ static int m16_panel_prepare(struct drm_panel *panel)
+ {
+ 	struct m16_panel *ctx = container_of(panel, struct m16_panel, panel);
+-	static const u8 brightness[] = { 0x51, 0x0F, 0xFF };
+ 	int ret;
+ 
+ 	if (ctx->prepared)
+@@ -334,7 +363,7 @@ static int m16_panel_prepare(struct drm_panel *panel)
+ 	if (ret)
+ 		goto err_power_off;
+ 
+-	ret = m16_panel_write(ctx, brightness, sizeof(brightness));
++	ret = m16_panel_set_brightness(ctx, ctx->bl_level);
+ 	if (ret)
+ 		goto err_power_off;
+ 
+@@ -351,18 +380,18 @@ static int m16_panel_enable(struct drm_panel *panel)
+ 	struct m16_panel *ctx = container_of(panel, struct m16_panel, panel);
+ 	static const u8 wakeup[] = { 0x11 };
+ 	static const u8 display_on[] = { 0x29 };
+-	static const u8 brightness[] = { 0x51, 0x0F, 0xFF };
+ 
+ 	/* A modeset off/on pair may come without unprepare; wake the panel. */
+ 	if (ctx->suspended) {
+ 		m16_panel_write(ctx, wakeup, sizeof(wakeup));
+ 		msleep(120);
+ 		m16_panel_write(ctx, display_on, sizeof(display_on));
+-		m16_panel_write(ctx, brightness, sizeof(brightness));
+ 		ctx->suspended = false;
+ 	}
+ 
+ 	ctx->enabled = true;
++
++	/* Brightness was programmed in prepare; avoid DCS I/O after video start. */
+ 	return 0;
+ }
+ 
+@@ -373,6 +402,8 @@ static int m16_panel_disable(struct drm_panel *panel)
+ 	if (!ctx->prepared || !ctx->enabled)
+ 		return 0;
+ 
++	m16_panel_set_brightness(ctx, 0);
++
+ 	/* Vendor suspend: display off, then sleep in (DSI still on here). */
+ 	m16_panel_push(ctx, m16_suspend_seq, ARRAY_SIZE(m16_suspend_seq));
+ 
+@@ -506,6 +537,22 @@ static int m16_panel_probe(struct mipi_dsi_device *dsi)
+ 	ret = devm_device_add_group(dev, &m16_panel_group);
+ 	if (ret)
+ 		return ret;
++
++	ctx->bl_level = 4095;
++	{
++		struct backlight_properties props = {
++			.type = BACKLIGHT_RAW,
++			.max_brightness = 4095,
++			.brightness = 4095,
++		};
++
++		ctx->bl = devm_backlight_device_register(dev, "panel", dev, ctx,
++							 &m16_bl_ops, &props);
++		if (IS_ERR(ctx->bl))
++			return dev_err_probe(dev, PTR_ERR(ctx->bl),
++					     "failed to register backlight\n");
++	}
++
+ 	/* The DSI host must be prepared before the panel is prepared. */
+ 	ctx->panel.prepare_prev_first = true;
+ 
+-- 
+2.53.0
+

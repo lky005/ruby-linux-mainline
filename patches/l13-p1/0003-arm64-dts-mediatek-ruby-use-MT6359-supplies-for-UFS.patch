@@ -9,11 +9,12 @@ describe the 600 mA / 450 mA max current ceilings.
 
 Signed-off-by: lky005 <lky005@users.noreply.github.com>
 ---
- .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  | 22 +++++--------------
- 1 file changed, 6 insertions(+), 16 deletions(-)
+
+ .../arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts | 25 ++++++++--------------
+ 1 file changed, 9 insertions(+), 16 deletions(-)
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
-index c95dddb4a..c83ca803e 100644
+index 799a158c2..8ee080f8c 100644
 --- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
 +++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
 @@ -85,20 +85,6 @@ linux,cma {
@@ -50,15 +51,15 @@ index c95dddb4a..c83ca803e 100644
  	status = "okay";
  };
  
-@@ -439,6 +427,8 @@ md2-thermal {
+@@ -427,6 +415,11 @@ md2-thermal {
+ 	};
  };
  
- &{/pwrap@10026000/mt6359-pmic/regulators} {
++&{/pwrap@10026000/mt6359-pmic/regulators} {
 +	vemc_ldo: ldo_vemc_1 { };
 +	vufs_ldo: ldo_vufs { };
- 	vcn18_ldo: ldo_vcn18 { };
- 	vcn13_ldo: ldo_vcn13 { };
- 	vcn33_1_ldo: ldo_vcn33_1 {
--- 
-2.53.0
-
++};
++
+ /*
+  * Volume keys: the up key is wired to the MT6359 home key input, the down
+  * key to the SoC keypad (KP_MEM1 bit 0 => row 0, column 0).  The keypad

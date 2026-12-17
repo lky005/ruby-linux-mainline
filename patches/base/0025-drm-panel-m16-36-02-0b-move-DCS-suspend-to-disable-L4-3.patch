@@ -1,0 +1,67 @@
+From c4f11053452d27aa5282411ac2a2771570972363 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 18:03:41 +0800
+Subject: [PATCH] drm/panel: m16_36_02_0b: move DCS suspend to disable (L4.3)
+
+Send the vendor suspend sequence (0x28 sleep in, 0x10 sleep) from the
+panel disable hook, while the DSI host is still powered, instead of from
+unprepare after the DSI bridge has been powered off (the writes timed out
+with -ETIME).  Power rails are still cut in unprepare.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/gpu/drm/panel/panel-m16-36-02-0b.c | 17 ++++++++++++++---
+ 1 file changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-m16-36-02-0b.c b/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
+index 6ca0be4c0..e109e2689 100644
+--- a/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
++++ b/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
+@@ -33,6 +33,7 @@ struct m16_panel {
+ 	struct gpio_desc *vdd_gpio;
+ 	struct regulator *vibr30;
+ 	bool prepared;
++	bool enabled;
+ };
+ 
+ struct m16_cmd {
+@@ -346,11 +347,23 @@ static int m16_panel_prepare(struct drm_panel *panel)
+ 
+ static int m16_panel_enable(struct drm_panel *panel)
+ {
++	struct m16_panel *ctx = container_of(panel, struct m16_panel, panel);
++
++	ctx->enabled = true;
+ 	return 0;
+ }
+ 
+ static int m16_panel_disable(struct drm_panel *panel)
+ {
++	struct m16_panel *ctx = container_of(panel, struct m16_panel, panel);
++
++	if (!ctx->prepared || !ctx->enabled)
++		return 0;
++
++	/* Vendor suspend: display off, then sleep in (DSI still on here). */
++	m16_panel_push(ctx, m16_suspend_seq, ARRAY_SIZE(m16_suspend_seq));
++
++	ctx->enabled = false;
+ 	return 0;
+ }
+ 
+@@ -361,11 +374,9 @@ static int m16_panel_unprepare(struct drm_panel *panel)
+ 	if (!ctx->prepared)
+ 		return 0;
+ 
+-	/* Vendor suspend: display off, then sleep in */
+-	m16_panel_push(ctx, m16_suspend_seq, ARRAY_SIZE(m16_suspend_seq));
+-
+ 	m16_panel_power_off(ctx);
+ 	ctx->prepared = false;
++	ctx->enabled = false;
+ 
+ 	return 0;
+ }
+-- 
+2.53.0
+

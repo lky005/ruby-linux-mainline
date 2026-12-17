@@ -1,0 +1,48 @@
+From e45c1b8e512501009dfc9ab0461d13ccc0d0fa00 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 20:53:43 +0800
+Subject: [PATCH] drm/panfrost: mediatek: delay probe 20 ms on MT6877
+
+On MT6877 (ruby) the panfrost probe landing within ~5-20 ms of
+LK handoff bus-hangs the SoC (SPM reset, screen stuck on LK logo,
+no console output, SSH unreachable). Evidence:
+
+- standard image: hang 2/2
+- probe head msleep(200): boot 2/2
+- cmdline initcall_debug (adds ms-scale serialization): boot 2/2
+- probe head msleep(20): boot 1/1, panfrost probe at 0.299 s
+
+The window is millisecond-scale and behaves like LK handoff
+settling for the GPU/AO block. This is a bring-up quirk for the
+7.3.7 baseline, not for upstream in this form; replace with an
+explicit handoff wait or drop after L8 analysis.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ drivers/gpu/drm/panfrost/panfrost_drv.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_drv.c b/drivers/gpu/drm/panfrost/panfrost_drv.c
+index 052ea8367..ccaeae879 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_drv.c
++++ b/drivers/gpu/drm/panfrost/panfrost_drv.c
+@@ -12,6 +12,7 @@
+ #include <linux/pagemap.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/delay.h>
+ #include <drm/panfrost_drm.h>
+ #include <drm/drm_debugfs.h>
+ #include <drm/drm_drv.h>
+@@ -963,6 +964,8 @@ static int panfrost_probe(struct platform_device *pdev)
+ 	struct panfrost_device *pfdev;
+ 	int err;
+ 
++	msleep(20);
++
+ 	pfdev = devm_drm_dev_alloc(&pdev->dev, &panfrost_drm_driver,
+ 				   struct panfrost_device, base);
+ 	if (IS_ERR(pfdev))
+-- 
+2.53.0
+

@@ -1,0 +1,216 @@
+From c6616af1c7f907c0311d1a67ea191bcfaa9b3481 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 14:47:06 +0800
+Subject: [PATCH] drm/panel: m16_36_02_0b: drop bring-up knobs and debug sysfs
+
+Remove the m16_pref_fps module parameter and the raw brightness/cmd/
+status/id sysfs attributes used during bring-up; the preferred mode is
+now always 60 Hz and refresh switching is driven by the DRM mode
+through the DSI 0x2F command.  Convert the remaining sub-20 ms sleeps
+to usleep_range() so the driver is checkpatch-clean.
+---
+ drivers/gpu/drm/panel/panel-m16-36-02-0b.c | 119 +--------------------
+ 1 file changed, 5 insertions(+), 114 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-m16-36-02-0b.c b/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
+index 2e5e2a5e5..d97801908 100644
+--- a/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
++++ b/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
+@@ -22,7 +22,6 @@
+ #define REGFLAG_DELAY		0xFFFC
+ #define REGFLAG_END_OF_TABLE	0xFFFD
+ 
+-#define M16_FPS_INIT_INDEX	55
+ #define M16_GIR_INIT_INDEX1	56
+ #define M16_GIR_INIT_INDEX2	57
+ #define M16_GIR_INIT_INDEX3	60
+@@ -47,10 +46,6 @@ struct m16_cmd {
+ 	u8 data[18];
+ };
+ 
+-static int m16_pref_fps = 60;
+-module_param(m16_pref_fps, int, 0644);
+-MODULE_PARM_DESC(m16_pref_fps, "Preferred refresh rate (60 or 120)");
+-
+ static const struct drm_display_mode m16_mode_60 = {
+ 	/* 1080x2400@60, vendor m16_36_02_0b timing */
+ 	.clock = 328029,
+@@ -224,7 +219,8 @@ static int m16_panel_push(struct m16_panel *ctx, const struct m16_cmd *seq,
+ 
+ 	for (i = 0; i < count; i++) {
+ 		if (seq[i].cmd == REGFLAG_DELAY) {
+-			msleep(seq[i].len);
++			usleep_range(seq[i].len * 1000,
++				     seq[i].len * 1000 + 1000);
+ 			continue;
+ 		}
+ 		if (seq[i].cmd == REGFLAG_END_OF_TABLE)
+@@ -285,7 +281,7 @@ static int m16_panel_power_on(struct m16_panel *ctx)
+ 
+ 	/* VCI 3.0V ramp */
+ 
+-	msleep(10);
++	usleep_range(10000, 11000);
+ 
+ 	return 0;
+ }
+@@ -309,16 +305,13 @@ static int m16_panel_get_modes(struct drm_panel *panel,
+ {
+ 	const struct drm_display_mode *src;
+ 	struct drm_display_mode *mode;
+-	bool prefer_120 = (m16_pref_fps == 120);
+ 
+ 	src = &m16_mode_60;
+ 	mode = drm_mode_duplicate(connector->dev, src);
+ 	if (!mode)
+ 		return -ENOMEM;
+ 	drm_mode_set_name(mode);
+-	mode->type = DRM_MODE_TYPE_DRIVER;
+-	if (!prefer_120)
+-		mode->type |= DRM_MODE_TYPE_PREFERRED;
++	mode->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
+ 	drm_mode_probed_add(connector, mode);
+ 
+ 	src = &m16_mode_120;
+@@ -327,8 +320,6 @@ static int m16_panel_get_modes(struct drm_panel *panel,
+ 		return -ENOMEM;
+ 	drm_mode_set_name(mode);
+ 	mode->type = DRM_MODE_TYPE_DRIVER;
+-	if (prefer_120)
+-		mode->type |= DRM_MODE_TYPE_PREFERRED;
+ 	drm_mode_probed_add(connector, mode);
+ 
+ 	connector->display_info.width_mm = 70;
+@@ -358,11 +349,6 @@ static int m16_panel_prepare(struct drm_panel *panel)
+ 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+ 	usleep_range(11000, 12000);
+ 
+-	if (m16_pref_fps == 120)
+-		m16_init_seq[M16_FPS_INIT_INDEX].data[0] = 0x01;
+-	else
+-		m16_init_seq[M16_FPS_INIT_INDEX].data[0] = 0x02;
+-
+ 	ret = m16_panel_push(ctx, m16_init_seq, ARRAY_SIZE(m16_init_seq));
+ 	if (ret)
+ 		goto err_power_off;
+@@ -439,96 +425,6 @@ static const struct drm_panel_funcs m16_panel_funcs = {
+ 	.get_modes = m16_panel_get_modes,
+ };
+ 
+-/* Bring-up aid: raw 0x51 brightness write for live format checking. */
+-static ssize_t brightness_store(struct device *dev,
+-				struct device_attribute *attr,
+-				const char *buf, size_t count)
+-{
+-	struct m16_panel *ctx = dev_get_drvdata(dev);
+-	u8 seq[3];
+-	unsigned int val;
+-	int ret;
+-
+-	if (kstrtouint(buf, 0, &val))
+-		return -EINVAL;
+-
+-	seq[0] = 0x51;
+-	seq[1] = val >> 8;
+-	seq[2] = val & 0xff;
+-	ret = m16_panel_write(ctx, seq, sizeof(seq));
+-	if (ret)
+-		return ret;
+-
+-	return count;
+-}
+-static DEVICE_ATTR_WO(brightness);
+-
+-static ssize_t cmd_store(struct device *dev, struct device_attribute *attr,
+-			 const char *buf, size_t count)
+-{
+-	struct m16_panel *ctx = dev_get_drvdata(dev);
+-	u8 data[16];
+-	const char *p = buf;
+-	unsigned int val;
+-	int i = 0;
+-
+-	while (*p && i < ARRAY_SIZE(data)) {
+-		int off;
+-
+-		if (*p == ' ') {
+-			p++;
+-			continue;
+-		}
+-		if (sscanf(p, "%x%n", &val, &off) != 1)
+-			break;
+-		data[i++] = val;
+-		p += off;
+-	}
+-	if (!i)
+-		return -EINVAL;
+-
+-	m16_panel_write(ctx, data, i);
+-	return count;
+-}
+-static DEVICE_ATTR_WO(cmd);
+-
+-static ssize_t status_show(struct device *dev, struct device_attribute *attr,
+-			   char *out)
+-{
+-	struct m16_panel *ctx = dev_get_drvdata(dev);
+-	u8 data[8] = {0};
+-	int ret;
+-
+-	ret = mipi_dsi_dcs_read(ctx->dsi, 0x0A, data, sizeof(data));
+-	if (ret < 0)
+-		return ret;
+-	return sysfs_emit(out, "%d %*ph\n", ret, ret, data);
+-}
+-static DEVICE_ATTR_RO(status);
+-
+-static ssize_t id_show(struct device *dev, struct device_attribute *attr,
+-		       char *out)
+-{
+-	struct m16_panel *ctx = dev_get_drvdata(dev);
+-	u8 data[3] = {0};
+-	int ret;
+-
+-	ret = mipi_dsi_dcs_read(ctx->dsi, 0x04, data, sizeof(data));
+-	if (ret < 0)
+-		return ret;
+-	return sysfs_emit(out, "%d %*ph\n", ret, ret, data);
+-}
+-static DEVICE_ATTR_RO(id);
+-
+-static struct attribute *m16_panel_attrs[] = {
+-	&dev_attr_brightness.attr,
+-	&dev_attr_cmd.attr,
+-	&dev_attr_status.attr,
+-	&dev_attr_id.attr,
+-	NULL
+-};
+-ATTRIBUTE_GROUPS(m16_panel);
+-
+ static int m16_panel_probe(struct mipi_dsi_device *dsi)
+ {
+ 	struct device *dev = &dsi->dev;
+@@ -543,10 +439,6 @@ static int m16_panel_probe(struct mipi_dsi_device *dsi)
+ 
+ 	ctx->dsi = dsi;
+ 	dev_set_drvdata(dev, ctx);
+-	ret = devm_device_add_group(dev, &m16_panel_group);
+-	if (ret)
+-		return ret;
+-
+ 	ctx->bl_level = 4095;
+ 	{
+ 		struct backlight_properties props = {
+@@ -602,8 +494,7 @@ static int m16_panel_probe(struct mipi_dsi_device *dsi)
+ 	if (ret)
+ 		return ret;
+ 
+-	dev_info(dev, "m16_36_02_0b panel probed (L4.1 cold start, pref %d Hz)\n",
+-		 m16_pref_fps);
++	dev_dbg(dev, "m16_36_02_0b panel probed\n");
+ 	return 0;
+ }
+ 
+-- 
+2.53.0
+

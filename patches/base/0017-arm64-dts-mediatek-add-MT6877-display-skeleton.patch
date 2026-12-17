@@ -1,0 +1,193 @@
+From 2b4e63f2306658203c7fd78cf578f949a1dcd81d Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 10:41:01 +0800
+Subject: [PATCH] arm64: dts: mediatek: add MT6877 display skeleton
+
+---
+ .../boot/dts/mediatek/mt6877-display.dtsi     | 147 ++++++++++++++++++
+ .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  |   1 +
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi      |   2 +-
+ 3 files changed, 149 insertions(+), 1 deletion(-)
+ create mode 100644 arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+new file mode 100644
+index 000000000..0a102fd3c
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+@@ -0,0 +1,147 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++/*
++ * MT6877 display skeleton for ruby L4.0.
++ *
++ * The first bring-up uses clk26m for every DDP clock (the old M4 path did
++ * the same on the stock DTB).  The mmsys clock driver can replace these
++ * clock references once clk-mt6877-mm is ported.
++ */
++
++&soc {
++	mmsys: syscon@14000000 {
++		compatible = "mediatek,mt6877-mmsys", "syscon";
++		reg = <0 0x14000000 0 0x1000>;
++		#clock-cells = <1>;
++		#reset-cells = <1>;
++	};
++
++	mutex: mutex@14001000 {
++		compatible = "mediatek,mt6877-disp-mutex";
++		reg = <0 0x14001000 0 0x1000>;
++		interrupts = <GIC_SPI 297 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&clk26m>;
++	};
++
++	ovl0: ovl@14005000 {
++		compatible = "mediatek,mt8192-disp-ovl";
++		reg = <0 0x14005000 0 0x1000>;
++		interrupts = <GIC_SPI 299 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&clk26m>;
++	};
++
++	ovl0_2l: ovl@14006000 {
++		compatible = "mediatek,mt8192-disp-ovl-2l";
++		reg = <0 0x14006000 0 0x1000>;
++		interrupts = <GIC_SPI 300 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&clk26m>;
++	};
++
++	rdma0: rdma@14007000 {
++		compatible = "mediatek,mt8192-disp-rdma",
++			     "mediatek,mt8183-disp-rdma";
++		reg = <0 0x14007000 0 0x1000>;
++		interrupts = <GIC_SPI 301 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&clk26m>;
++	};
++
++	color0: color@14009000 {
++		compatible = "mediatek,mt8192-disp-color",
++			     "mediatek,mt8173-disp-color";
++		reg = <0 0x14009000 0 0x1000>;
++		interrupts = <GIC_SPI 303 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&clk26m>;
++	};
++
++	ccorr0: ccorr@1400b000 {
++		compatible = "mediatek,mt8192-disp-ccorr";
++		reg = <0 0x1400b000 0 0x1000>;
++		interrupts = <GIC_SPI 304 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&clk26m>;
++	};
++
++	aal0: aal@1400c000 {
++		compatible = "mediatek,mt8192-disp-aal",
++			     "mediatek,mt8183-disp-aal";
++		reg = <0 0x1400c000 0 0x1000>;
++		interrupts = <GIC_SPI 306 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&clk26m>;
++	};
++
++	gamma0: gamma@1400d000 {
++		compatible = "mediatek,mt8192-disp-gamma",
++			     "mediatek,mt8183-disp-gamma";
++		reg = <0 0x1400d000 0 0x1000>;
++		interrupts = <GIC_SPI 307 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&clk26m>;
++	};
++
++	postmask0: postmask@1400e000 {
++		compatible = "mediatek,mt8192-disp-postmask";
++		reg = <0 0x1400e000 0 0x1000>;
++		interrupts = <GIC_SPI 308 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&clk26m>;
++	};
++
++	dither0: dither@1400f000 {
++		compatible = "mediatek,mt8192-disp-dither",
++			     "mediatek,mt8183-disp-dither";
++		reg = <0 0x1400f000 0 0x1000>;
++		interrupts = <GIC_SPI 309 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&clk26m>;
++	};
++
++	dsc0: dsc@14012000 {
++		compatible = "mediatek,mt6877-disp-dsc";
++		reg = <0 0x14012000 0 0x1000>;
++		interrupts = <GIC_SPI 312 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&clk26m>;
++	};
++
++	mipi_tx0: mipi-tx@11e50000 {
++		compatible = "mediatek,mt8183-mipi-tx";
++		reg = <0 0x11e50000 0 0x1000>;
++		clocks = <&clk26m>;
++		#clock-cells = <0>;
++		#phy-cells = <0>;
++		clock-output-names = "mipi_tx0_pll";
++	};
++
++	dsi: dsi@14013000 {
++		compatible = "mediatek,mt6877-dsi";
++		reg = <0 0x14013000 0 0x1000>;
++		interrupts = <GIC_SPI 313 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&clk26m>, <&clk26m>, <&mipi_tx0>;
++		clock-names = "engine", "digital", "hs";
++		phys = <&mipi_tx0>;
++		phy-names = "dphy";
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		ports {
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			port@0 {
++				reg = <0>;
++
++				dsi_out: endpoint {
++					remote-endpoint = <&panel_in>;
++				};
++			};
++		};
++
++		panel@0 {
++			compatible = "m16_36_02_0b_dsc_vdo,lcm";
++			reg = <0>;
++			reset-gpios = <&pio 40 0>;
++			vddi-gpios = <&pio 108 0>;
++			vdd-gpios = <&pio 167 0>;
++
++			port {
++				panel_in: endpoint {
++					remote-endpoint = <&dsi_out>;
++				};
++			};
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index 55620d637..e6558f42e 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -8,6 +8,7 @@
+ /dts-v1/;
+ 
+ #include "mt6877.dtsi"
++#include "mt6877-display.dtsi"
+ 
+ / {
+ 	model = "Xiaomi Redmi Note 12 Pro 5G (ruby)";
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+index 37c754a6a..648dd3fbc 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
+@@ -139,7 +139,7 @@ clk32k: oscillator-32k {
+ 		clock-output-names = "clk32k";
+ 	};
+ 
+-	soc {
++	soc: soc {
+ 		#address-cells = <2>;
+ 		#size-cells = <2>;
+ 		compatible = "simple-bus";
+-- 
+2.53.0
+

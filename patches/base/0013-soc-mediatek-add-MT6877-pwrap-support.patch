@@ -1,0 +1,195 @@
+From c4da091f02b6219032c29c4a9d7966f907f7297e Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 09:50:47 +0800
+Subject: [PATCH] soc: mediatek: add MT6877 pwrap support
+
+Use the MT8195 register layout (PMIF v3). With skip_init=1 only build the regmap over the bootloader-initialized wrapper; no PMIC voltage writes.
+
+Safety-Review: docs/en/safety.md
+---
+ drivers/soc/mediatek/mtk-pmic-wrap.c | 138 ++++++++++++++++-----------
+ 1 file changed, 80 insertions(+), 58 deletions(-)
+
+diff --git a/drivers/soc/mediatek/mtk-pmic-wrap.c b/drivers/soc/mediatek/mtk-pmic-wrap.c
+index 0bcd85826..99a9c4efe 100644
+--- a/drivers/soc/mediatek/mtk-pmic-wrap.c
++++ b/drivers/soc/mediatek/mtk-pmic-wrap.c
+@@ -2254,6 +2254,7 @@ static const struct of_device_id of_slave_match_tbl[] = {
+ 	{ .compatible = "mediatek,mt6357", .data = &pmic_mt6357 },
+ 	{ .compatible = "mediatek,mt6358", .data = &pmic_mt6358 },
+ 	{ .compatible = "mediatek,mt6359", .data = &pmic_mt6359 },
++	{ .compatible = "mediatek,mt6359-pmic", .data = &pmic_mt6359 },
+ 
+ 	/* The MT6380 PMIC only implements a regulator, so we bind it
+ 	 * directly instead of using a MFD.
+@@ -2451,6 +2452,7 @@ static const struct of_device_id of_pwrap_match_tbl[] = {
+ 	{ .compatible = "mediatek,mt6795-pwrap", .data = &pwrap_mt6795 },
+ 	{ .compatible = "mediatek,mt6797-pwrap", .data = &pwrap_mt6797 },
+ 	{ .compatible = "mediatek,mt6873-pwrap", .data = &pwrap_mt6873 },
++	{ .compatible = "mediatek,mt6877-pwrap", .data = &pwrap_mt8195 },
+ 	{ .compatible = "mediatek,mt7622-pwrap", .data = &pwrap_mt7622 },
+ 	{ .compatible = "mediatek,mt8135-pwrap", .data = &pwrap_mt8135 },
+ 	{ .compatible = "mediatek,mt8173-pwrap", .data = &pwrap_mt8173 },
+@@ -2463,6 +2465,14 @@ static const struct of_device_id of_pwrap_match_tbl[] = {
+ };
+ MODULE_DEVICE_TABLE(of, of_pwrap_match_tbl);
+ 
++static bool skip_init;
++module_param(skip_init, bool, 0444);
++MODULE_PARM_DESC(skip_init,
++		 "Skip pwrap init and rely on the bootloader pwrap state");
++static bool skip_irq;
++module_param(skip_irq, bool, 0444);
++MODULE_PARM_DESC(skip_irq, "Skip the pwrap error IRQ request");
++
+ static int pwrap_probe(struct platform_device *pdev)
+ {
+ 	int ret, irq;
+@@ -2519,74 +2529,86 @@ static int pwrap_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	ret = devm_clk_bulk_get_all_enabled(wrp->dev, &clk);
+-	if (ret < 0)
+-		return dev_err_probe(wrp->dev, ret,
+-				     "failed to get clocks\n");
+-
+-	/* Enable internal dynamic clock */
+-	if (HAS_CAP(wrp->master->caps, PWRAP_CAP_DCM)) {
+-		pwrap_writel(wrp, 1, PWRAP_DCM_EN);
+-		pwrap_writel(wrp, 0, PWRAP_DCM_DBC_PRD);
++	if (ret < 0) {
++		if (!skip_init)
++			return dev_err_probe(wrp->dev, ret,
++					     "failed to get clocks\n");
++		dev_warn(wrp->dev,
++			 "clocks unavailable (%d), using bootloader state\n",
++			 ret);
+ 	}
+ 
+-	/*
+-	 * The PMIC could already be initialized by the bootloader.
+-	 * Skip initialization here in this case.
+-	 */
+-	if (!pwrap_readl(wrp, PWRAP_INIT_DONE2)) {
+-		ret = pwrap_init(wrp);
+-		if (ret) {
+-			dev_dbg(wrp->dev, "init failed with %d\n", ret);
+-			return ret;
++	if (!skip_init) {
++		/* Enable internal dynamic clock */
++		if (HAS_CAP(wrp->master->caps, PWRAP_CAP_DCM)) {
++			pwrap_writel(wrp, 1, PWRAP_DCM_EN);
++			pwrap_writel(wrp, 0, PWRAP_DCM_DBC_PRD);
+ 		}
+-	}
+ 
+-	if (HAS_CAP(wrp->master->caps, PWRAP_CAP_ARB))
+-		mask_done = PWRAP_STATE_INIT_DONE1;
+-	else if (HAS_CAP(wrp->master->caps, PWRAP_CAP_ARB_MT8186))
+-		mask_done = PWRAP_STATE_INIT_DONE0_MT8186;
+-	else
+-		mask_done = PWRAP_STATE_INIT_DONE0;
+-
+-	if (!(pwrap_readl(wrp, PWRAP_WACS2_RDATA) & mask_done)) {
+-		dev_dbg(wrp->dev, "initialization isn't finished\n");
+-		return -ENODEV;
+-	}
++		/*
++		 * The PMIC could already be initialized by the bootloader.
++		 * Skip initialization here in this case.
++		 */
++		if (!pwrap_readl(wrp, PWRAP_INIT_DONE2)) {
++			ret = pwrap_init(wrp);
++			if (ret) {
++				dev_dbg(wrp->dev, "init failed with %d\n", ret);
++				return ret;
++			}
++		}
+ 
+-	/* Initialize watchdog, may not be done by the bootloader */
+-	if (!HAS_CAP(wrp->master->caps, PWRAP_CAP_ARB))
+-		pwrap_writel(wrp, 0xf, PWRAP_WDT_UNIT);
++		if (HAS_CAP(wrp->master->caps, PWRAP_CAP_ARB))
++			mask_done = PWRAP_STATE_INIT_DONE1;
++		else if (HAS_CAP(wrp->master->caps, PWRAP_CAP_ARB_MT8186))
++			mask_done = PWRAP_STATE_INIT_DONE0_MT8186;
++		else
++			mask_done = PWRAP_STATE_INIT_DONE0;
+ 
+-	/*
+-	 * Since STAUPD was not used on mt8173 platform,
+-	 * so STAUPD of WDT_SRC which should be turned off
+-	 */
+-	pwrap_writel(wrp, wrp->master->wdt_src, PWRAP_WDT_SRC_EN);
+-	if (HAS_CAP(wrp->master->caps, PWRAP_CAP_WDT_SRC1))
+-		pwrap_writel(wrp, wrp->master->wdt_src, PWRAP_WDT_SRC_EN_1);
++		if (!(pwrap_readl(wrp, PWRAP_WACS2_RDATA) & mask_done)) {
++			dev_dbg(wrp->dev, "initialization isn't finished\n");
++			return -ENODEV;
++		}
+ 
+-	if (HAS_CAP(wrp->master->caps, PWRAP_CAP_ARB))
+-		pwrap_writel(wrp, 0x3, PWRAP_TIMER_EN);
+-	else
+-		pwrap_writel(wrp, 0x1, PWRAP_TIMER_EN);
++		/* Initialize watchdog, may not be done by the bootloader */
++		if (!HAS_CAP(wrp->master->caps, PWRAP_CAP_ARB))
++			pwrap_writel(wrp, 0xf, PWRAP_WDT_UNIT);
+ 
+-	pwrap_writel(wrp, wrp->master->int_en_all, PWRAP_INT_EN);
+-	/*
+-	 * We add INT1 interrupt to handle starvation and request exception
+-	 * If we support it, we should enable it here.
+-	 */
+-	if (HAS_CAP(wrp->master->caps, PWRAP_CAP_INT1_EN))
+-		pwrap_writel(wrp, wrp->master->int1_en_all, PWRAP_INT1_EN);
++		/*
++		 * Since STAUPD was not used on mt8173 platform,
++		 * so STAUPD of WDT_SRC which should be turned off
++		 */
++		pwrap_writel(wrp, wrp->master->wdt_src, PWRAP_WDT_SRC_EN);
++		if (HAS_CAP(wrp->master->caps, PWRAP_CAP_WDT_SRC1))
++			pwrap_writel(wrp, wrp->master->wdt_src,
++				     PWRAP_WDT_SRC_EN_1);
+ 
+-	irq = platform_get_irq(pdev, 0);
+-	if (irq < 0)
+-		return irq;
++		if (HAS_CAP(wrp->master->caps, PWRAP_CAP_ARB))
++			pwrap_writel(wrp, 0x3, PWRAP_TIMER_EN);
++		else
++			pwrap_writel(wrp, 0x1, PWRAP_TIMER_EN);
+ 
+-	ret = devm_request_irq(wrp->dev, irq, pwrap_interrupt,
+-			       IRQF_TRIGGER_HIGH,
+-			       "mt-pmic-pwrap", wrp);
+-	if (ret)
+-		return ret;
++		pwrap_writel(wrp, wrp->master->int_en_all, PWRAP_INT_EN);
++		/*
++		 * We add INT1 interrupt to handle starvation and request exception
++		 * If we support it, we should enable it here.
++		 */
++		if (HAS_CAP(wrp->master->caps, PWRAP_CAP_INT1_EN))
++			pwrap_writel(wrp, wrp->master->int1_en_all, PWRAP_INT1_EN);
++
++		if (!skip_irq) {
++			irq = platform_get_irq(pdev, 0);
++			if (irq < 0)
++				return irq;
++
++			ret = devm_request_irq(wrp->dev, irq, pwrap_interrupt,
++					       IRQF_TRIGGER_HIGH,
++					       "mt-pmic-pwrap", wrp);
++			if (ret)
++				return ret;
++		}
++	} else {
++		dev_info(wrp->dev, "skip_init: using bootloader pwrap state\n");
++	}
+ 
+ 	wrp->regmap = devm_regmap_init(wrp->dev, NULL, wrp, wrp->slave->regops->regmap);
+ 	if (IS_ERR(wrp->regmap))
+-- 
+2.53.0
+

@@ -18,9 +18,11 @@ Read [safety.md](safety.md) first. Commands below use placeholders; replace them
 git clone --depth 1 --branch v7.3.7 <linux-stable-url> /path/to/ruby-linux-src
 cd /path/to/ruby-linux-src
 
-# Apply the required patch series from patches/ (see patches/README.md).
-git apply --check /path/to/ruby-linux/patches/<series>/*.patch
-git am /path/to/ruby-linux/patches/<series>/*.patch
+# Apply the public patch series in the explicit order from patches/series.order.
+while IFS= read -r rel; do
+    [ -z "$rel" ] && continue
+    git apply --whitespace=nowarn "/path/to/ruby-linux/patches/$rel"
+done < /path/to/ruby-linux/patches/series.order
 
 # Merge the configuration fragment.
 ./scripts/kconfig/merge_config.sh -m -O /path/to/ruby-linux-build \
@@ -33,6 +35,8 @@ make O=/path/to/ruby-linux-build ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
 make O=/path/to/ruby-linux-build ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
     DTC_FLAGS="-@" -j"$(nproc)" mediatek/mt6877-xiaomi-ruby.dtb
 ```
+
+Public CI runs the same flow: `.github/workflows/kernel.yml` cross-compiles `Image` and the `ruby` DTB on `ubuntu-26.04` (x86_64), and `.github/workflows/mesa.yml` builds Mesa 26.3.2 with `patches/s8-mesa/0001` natively on `ubuntu-26.04-arm`. The vendor connectivity G0 stack is not included in this public repository (see [compatibility.md](compatibility.md)); Wi-Fi/Bluetooth are verified only in a local private build.
 
 Validate a single DTB and the bindings before flashing:
 

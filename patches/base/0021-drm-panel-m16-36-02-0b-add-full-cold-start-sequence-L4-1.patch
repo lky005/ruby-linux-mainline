@@ -1,0 +1,473 @@
+From 4cc0e3de13f89698ebc7739e2a3e7571c9462e8a Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 17:24:23 +0800
+Subject: [PATCH] drm/panel: m16_36_02_0b: add full cold-start sequence (L4.1)
+
+Power the panel from the kernel (VDDI/VDD GPIOs + VCI regulator), pulse
+reset and replay the vendor DCS init table, so the display no longer
+depends on the panel state left by the bootloader.  The suspend table runs
+before the rails are cut in unprepare.  The table is copied verbatim from
+the vendor driver (98 init rows, 6 suspend rows).
+
+The VCI rail is the existing MT6359 ldo_vibr regulator (3.0V, set by LK);
+the driver only enables/disables it and never writes a PMIC voltage.
+
+Also offer the 120Hz video mode and add a pref_fps module parameter
+(60 default) that selects the preferred mode and the 0x2F panel command.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ .../boot/dts/mediatek/mt6877-display.dtsi     |   1 +
+ .../mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi |   3 +-
+ drivers/gpu/drm/panel/panel-m16-36-02-0b.c    | 327 +++++++++++++++++-
+ 3 files changed, 318 insertions(+), 13 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+index d52b98397..5b73d8fef 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+@@ -137,6 +137,7 @@ panel@0 {
+ 			reset-gpios = <&pio 40 0>;
+ 			vddi-gpios = <&pio 108 0>;
+ 			vdd-gpios = <&pio 167 0>;
++			vibr30-supply = <&mt_pmic_vibr_reg>;
+ 
+ 			port {
+ 				panel_in: endpoint {
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+index 2dc379e9d..288a96944 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby-lk-adapt.dtsi
+@@ -1186,9 +1186,8 @@ ldo_vaud18 {
+ 				ldo_vsim1 {
+ 					regulator-name = "ldo_vsim1";
+ 				};
+-				ldo_vibr {
++				mt_pmic_vibr_reg: ldo_vibr {
+ 					regulator-name = "ldo_vibr";
+-					regulator-always-on;
+ 					regulator-boot-on;
+ 				};
+ 				ldo_vrf12 {
+diff --git a/drivers/gpu/drm/panel/panel-m16-36-02-0b.c b/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
+index 4e762e472..6ca0be4c0 100644
+--- a/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
++++ b/drivers/gpu/drm/panel/panel-m16-36-02-0b.c
+@@ -2,14 +2,13 @@
+ /*
+  * Xiaomi ruby (MT6877) m16_36_02_0b 1080x2400 AMOLED panel.
+  *
+- * M4.1 bring-up driver: registers the panel and its 60 Hz video mode so the
+- * mediatek-drm pipeline can bind and expose card0-DSI-1.  Pixel output
+- * (DSC programming and the vendor DCS init sequence) is M4.2, so prepare
+- * and enable are intentionally no-ops here.
++ * L4.1: full cold start (VDDI/VDD/VCI sequencing, reset pulse and the vendor
++ * DCS init sequence) so the kernel no longer depends on the LK display init.
++ * The DSC PPS itself is programmed by the MT6877 DSI/DSC code.
+  */
+ 
+-#include <linux/backlight.h>
+ #include <linux/delay.h>
++#include <linux/gpio/consumer.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/regulator/consumer.h>
+@@ -18,12 +17,34 @@
+ #include <drm/drm_modes.h>
+ #include <drm/drm_panel.h>
+ 
++#define REGFLAG_DELAY		0xFFFC
++#define REGFLAG_END_OF_TABLE	0xFFFD
++
++#define M16_FPS_INIT_INDEX	55
++#define M16_GIR_INIT_INDEX1	56
++#define M16_GIR_INIT_INDEX2	57
++#define M16_GIR_INIT_INDEX3	60
++
+ struct m16_panel {
+ 	struct drm_panel panel;
+ 	struct mipi_dsi_device *dsi;
++	struct gpio_desc *reset_gpio;
++	struct gpio_desc *vddi_gpio;
++	struct gpio_desc *vdd_gpio;
++	struct regulator *vibr30;
+ 	bool prepared;
+ };
+ 
++struct m16_cmd {
++	u16 cmd;
++	u8 len;
++	u8 data[18];
++};
++
++static int m16_pref_fps = 60;
++module_param(m16_pref_fps, int, 0644);
++MODULE_PARM_DESC(m16_pref_fps, "Preferred refresh rate (60 or 120)");
++
+ static const struct drm_display_mode m16_mode_60 = {
+ 	/* 1080x2400@60, vendor m16_36_02_0b timing */
+ 	.clock = 328029,
+@@ -38,36 +59,289 @@ static const struct drm_display_mode m16_mode_60 = {
+ 	.flags = DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC,
+ };
+ 
++static const struct drm_display_mode m16_mode_120 = {
++	/* 1080x2400@120, vendor m16_36_02_0b timing */
++	.clock = 328029,
++	.hdisplay = 1080,
++	.hsync_start = 1080 + 20,		/* HFP */
++	.hsync_end = 1080 + 20 + 8,		/* HSA */
++	.htotal = 1080 + 20 + 8 + 16,		/* HBP */
++	.vdisplay = 2400,
++	.vsync_start = 2400 + 20,		/* VFP */
++	.vsync_end = 2400 + 20 + 4,		/* VSA */
++	.vtotal = 2400 + 20 + 4 + 8,		/* VBP */
++	.flags = DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC,
++};
++
++static struct m16_cmd m16_init_seq[] = {
++	{0xFF, 4,  {0xAA,0x55,0xA5,0x80} },
++	{0x6F, 1,  {0x17} },
++	{0xF4, 1,  {0x02} },
++	{0xFF, 4,  {0xAA,0x55,0xA5,0x81} },
++	{0x6F, 1,  {0x13} },
++	{0xF9, 1,  {0x01} },
++	{0x17,1,{0x03}},
++	{0x71,1,{0x00}},
++	{0x8D,8,{0x00,0x00,0x04,0x37,0x00,0x00,0x09,0x5F}},
++	{0xF0,5,{0x55,0xAA,0x52,0x08,0x00}},
++	{0xC0,2,{0x00,0x00}},
++	{0xF0,5,{0x55,0xAA,0x52,0x08,0x01}},
++	{0x6F,1,{0x02}},
++	{0xD2,3,{0x00,0x00,0x1F}},
++	{0x6F,1,{0x0B}},
++	{0xD2,1,{0x00}},
++	{0x6F,1,{0x01}},
++	{0xE4,2,{0x00,0x10}},
++	{0x6F,1,{0x0B}},
++	{0xE4,2,{0x00,0x10}},
++	{0x6F,1,{0x03}},
++	{0xE4,2,{0x20,0x00}},
++	{0x6F,1,{0x0D}},
++	{0xE4,2,{0x20,0x00}},
++	{0xF0,5,{0x55,0xAA,0x52,0x08,0x03}},
++	{0xC7,1,{0x00}},
++	{0x6F,1,{0x03}},
++	{0xBA,1,{0x00}},
++	{0xF0,5,{0x55,0xAA,0x52,0x08,0x04}},
++	{0x6F,1,{0x08}},
++	{0xB5,1,{0x00}},
++	{0xFF,4,{0xAA,0x55,0xA5,0x81}},
++	{0x6F,1,{0x3C}},
++	{0xF5,1,{0x81}},
++	{0xF0, 5,  {0x55,0xAA,0x52,0x08,0x01} },
++	{0x6F, 1,  {0x03} },
++	{0xC7, 1,  {0x07} },
++	{0xF0, 5,  {0x55,0xAA,0x52,0x08,0x00} },
++	{0xB9, 3,  {0x00,0x04,0x38} },
++	{0xBD, 2,  {0x09,0x60} },
++	{0x2A, 4,  {0x00,0x00,0x04,0x37} },
++	{0x2B, 4,  {0x00,0x00,0x09,0x5F} },
++	{0x90, 2,  {0x03,0x43} },
++	{0x91,18,  {0x89,0x28,0x00,0x14,0xC2,0x00,0x02,0x0E,0x01,0xE8,0x00,0x07,0x05,0x0E,0x05,0x16,0x10,0xF0} },
++	{0x93,18,  {0x89,0x28,0x00,0x14,0xC2,0x00,0x02,0x0E,0x01,0xE8,0x00,0x07,0x05,0x0E,0x05,0x16,0x10,0xF0} },
++	{0x95,18,  {0x89,0x28,0x00,0x14,0xC2,0x00,0x02,0x0E,0x01,0xE8,0x00,0x07,0x05,0x0E,0x05,0x16,0x10,0xF0} },
++	{0x97,18,  {0x89,0x28,0x00,0x14,0xC2,0x00,0x02,0x0E,0x01,0xE8,0x00,0x07,0x05,0x0E,0x05,0x16,0x10,0xF0} },
++	{0x53, 1,  {0x20} },
++	{0x3B, 4,  {0x00,0x0C,0x00,0x14} },  //VBP/VFP Video Mode
++	{0x35, 1,  {0x00} },
++	{0x51, 6,  {0x00,0x00,0x00,0x00,0x00,0x00} },
++	{0xF0, 5,  {0x55,0xAA,0x52,0x08,0x00} },
++	{0xB2, 1,  {0x08} },
++	{0x6F, 1,  {0x05} },
++	{0xB2, 2,  {0x04,0x04} },
++	{0x2F, 1,  {0x02} },
++	{0x5F, 1,  {0x01} },
++	{0x26, 1,  {0x00} },
++	{0xF0, 5,  {0x55,0xAA,0x52,0x08,0x00} },
++	{0x6F, 1,  {0x03} },
++	{0xC0, 1,  {0x20} },
++	{0xF0, 5,  {0x55,0xAA,0x52,0x08,0x00} },
++	{0xBE, 2,  {0x47,0x00} },
++	{0x6F, 1,  {0x05} },
++	{0xBE, 1,  {0x18} },
++	{0x6F, 1,  {0x0F} },
++	{0xBE, 2,  {0xFB,0xFB} },
++	{0xF0, 5,  {0x55,0xAA,0x52,0x08,0x07} },
++	{0xC0, 1,  {0x87} },
++	{0xFF, 4,  {0xAA,0x55,0xA5,0x80} },
++	{0x6F, 1,  {0x31} },
++	{0xFC, 1,  {0x30} },
++	{0xF0, 5,  {0x55,0xAA,0x52,0x08,0x01} },
++	{0x6F, 1,  {0x0A} },
++	{0xE4, 1,  {0x90} },
++	{0xF0, 5,  {0x55,0xAA,0x52,0x08,0x05} },
++	{0xCB, 7,  {0x11,0x11,0x11,0x11,0x11,0x11,0x11} },
++	{0xF0, 5,  {0x55,0xAA,0x52,0x08,0x01} },
++	{0x6F, 1,  {0x05} },
++	{0xC7, 2,  {0x27,0x08} },
++	{0xF0, 5,{0x55,0xAA,0x52,0x08,0x01} },
++	{0xE8,01,{0x30}},
++	{0xFF,04,{0xAA,0x55,0xA5,0x84}},
++	{0x6F,01,{0x21}},
++	{0xF4,06,{0xFF,0xFF,0xF9,0xFF,0xFF,0xFF}},
++	{0x6F,01,{0x9C}},
++	{0xF4,02,{0xFF,0xC0}},
++	{0x11, 0,  {} },
++	{REGFLAG_DELAY, 80, {} },
++	{0x29, 0, {} },
++	{0xF0, 5,  {0x55,0xAA,0x52,0x08,0x01} },
++	{0x6F, 1,  {0x03} },
++	{0xC7, 1,  {0x47} },
++	{0xF0, 5,  {0x55,0xAA,0x52,0x08,0x00} },
++	{0xBE, 2,  {0x47,0xC5} },
++	{0xF0, 5,  {0x55,0xAA,0x52,0x00,0x00} },
++	{0xFF, 4,  {0xAA,0x55,0xA5,0x00} },
++	{REGFLAG_END_OF_TABLE, 0x00, {}},
++};
++
++static struct m16_cmd m16_suspend_seq[] = {
++	{0xF0, 5,  {0x55,0xAA,0x52,0x08,0x00} },
++	{0xBE, 2,  {0x47,0x00} },
++	{0x28, 0, {} },
++	{REGFLAG_DELAY, 10, {} },
++	{0x10, 0, {} },
++	{REGFLAG_DELAY, 100, {} },
++};
++
++static int m16_panel_write(struct m16_panel *ctx, const u8 *buf, size_t len)
++{
++	struct mipi_dsi_device *dsi = ctx->dsi;
++	ssize_t ret;
++
++	if (!len)
++		return 0;
++
++	if (buf[0] < 0xB0)
++		ret = mipi_dsi_dcs_write_buffer(dsi, buf, len);
++	else
++		ret = mipi_dsi_generic_write(dsi, buf, len);
++
++	if (ret < 0) {
++		dev_err(&dsi->dev, "error %zd writing seq %*ph\n", ret,
++			(int)len, buf);
++		return ret;
++	}
++
++	return 0;
++}
++
++static int m16_panel_push(struct m16_panel *ctx, const struct m16_cmd *seq,
++			  size_t count)
++{
++	u8 buf[sizeof(seq->data) + 1];
++	size_t i;
++	int ret;
++
++	for (i = 0; i < count; i++) {
++		if (seq[i].cmd == REGFLAG_DELAY) {
++			msleep(seq[i].len);
++			continue;
++		}
++		if (seq[i].cmd == REGFLAG_END_OF_TABLE)
++			break;
++
++		buf[0] = seq[i].cmd;
++		memcpy(buf + 1, seq[i].data, seq[i].len);
++		ret = m16_panel_write(ctx, buf, seq[i].len + 1);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++static int m16_panel_power_on(struct m16_panel *ctx)
++{
++	int ret;
++
++	gpiod_set_value_cansleep(ctx->vddi_gpio, 1);
++	usleep_range(1000, 2000);
++	gpiod_set_value_cansleep(ctx->vdd_gpio, 1);
++	usleep_range(1000, 2000);
++
++	ret = regulator_enable(ctx->vibr30);
++	if (ret) {
++		dev_err(&ctx->dsi->dev, "failed to enable VCI: %d\n", ret);
++		gpiod_set_value_cansleep(ctx->vdd_gpio, 0);
++		gpiod_set_value_cansleep(ctx->vddi_gpio, 0);
++		return ret;
++	}
++
++	/* VCI 3.0V ramp */
++
++	msleep(10);
++
++	return 0;
++}
++
++static void m16_panel_power_off(struct m16_panel *ctx)
++{
++	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	usleep_range(1000, 2000);
++
++	regulator_disable(ctx->vibr30);
++	usleep_range(1000, 2000);
++
++	gpiod_set_value_cansleep(ctx->vdd_gpio, 0);
++	usleep_range(1000, 2000);
++	gpiod_set_value_cansleep(ctx->vddi_gpio, 0);
++	usleep_range(1000, 2000);
++}
++
+ static int m16_panel_get_modes(struct drm_panel *panel,
+ 			       struct drm_connector *connector)
+ {
++	const struct drm_display_mode *src;
+ 	struct drm_display_mode *mode;
++	bool prefer_120 = (m16_pref_fps == 120);
+ 
+-	mode = drm_mode_duplicate(connector->dev, &m16_mode_60);
++	src = &m16_mode_60;
++	mode = drm_mode_duplicate(connector->dev, src);
+ 	if (!mode)
+ 		return -ENOMEM;
++	drm_mode_set_name(mode);
++	mode->type = DRM_MODE_TYPE_DRIVER;
++	if (!prefer_120)
++		mode->type |= DRM_MODE_TYPE_PREFERRED;
++	drm_mode_probed_add(connector, mode);
+ 
++	src = &m16_mode_120;
++	mode = drm_mode_duplicate(connector->dev, src);
++	if (!mode)
++		return -ENOMEM;
+ 	drm_mode_set_name(mode);
+-	mode->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
++	mode->type = DRM_MODE_TYPE_DRIVER;
++	if (prefer_120)
++		mode->type |= DRM_MODE_TYPE_PREFERRED;
+ 	drm_mode_probed_add(connector, mode);
+ 
+ 	connector->display_info.width_mm = 70;
+ 	connector->display_info.height_mm = 155;
+ 	connector->display_info.bpc = 8;
+ 
+-	return 1;
++	return 2;
+ }
+ 
+ static int m16_panel_prepare(struct drm_panel *panel)
+ {
+ 	struct m16_panel *ctx = container_of(panel, struct m16_panel, panel);
++	static const u8 brightness[] = { 0x51, 0x0F, 0xFF };
++	int ret;
+ 
+ 	if (ctx->prepared)
+ 		return 0;
+ 
+-	/* M4.1: no reset/DCS yet, keep the panel in its LK state. */
++	ret = m16_panel_power_on(ctx);
++	if (ret)
++		return ret;
++
++	/* Vendor reset pulse: high 10ms, low 1ms, high 11ms */
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	usleep_range(10000, 11000);
++	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	usleep_range(1000, 2000);
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	usleep_range(11000, 12000);
++
++	if (m16_pref_fps == 120)
++		m16_init_seq[M16_FPS_INIT_INDEX].data[0] = 0x01;
++	else
++		m16_init_seq[M16_FPS_INIT_INDEX].data[0] = 0x02;
++
++	ret = m16_panel_push(ctx, m16_init_seq, ARRAY_SIZE(m16_init_seq));
++	if (ret)
++		goto err_power_off;
++
++	ret = m16_panel_write(ctx, brightness, sizeof(brightness));
++	if (ret)
++		goto err_power_off;
++
+ 	ctx->prepared = true;
+ 	return 0;
++
++err_power_off:
++	m16_panel_power_off(ctx);
++	return ret;
+ }
+ 
+ static int m16_panel_enable(struct drm_panel *panel)
+@@ -84,7 +358,15 @@ static int m16_panel_unprepare(struct drm_panel *panel)
+ {
+ 	struct m16_panel *ctx = container_of(panel, struct m16_panel, panel);
+ 
++	if (!ctx->prepared)
++		return 0;
++
++	/* Vendor suspend: display off, then sleep in */
++	m16_panel_push(ctx, m16_suspend_seq, ARRAY_SIZE(m16_suspend_seq));
++
++	m16_panel_power_off(ctx);
+ 	ctx->prepared = false;
++
+ 	return 0;
+ }
+ 
+@@ -112,11 +394,33 @@ static int m16_panel_probe(struct mipi_dsi_device *dsi)
+ 	/* The DSI host must be prepared before the panel is prepared. */
+ 	ctx->panel.prepare_prev_first = true;
+ 
++	/* Keep the rails in the state LK left them until the first prepare. */
++	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
++	if (IS_ERR(ctx->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
++				     "failed to get reset gpio: %ld\n",
++				     PTR_ERR(ctx->reset_gpio));
++	ctx->vddi_gpio = devm_gpiod_get(dev, "vddi", GPIOD_ASIS);
++	if (IS_ERR(ctx->vddi_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->vddi_gpio),
++				     "failed to get vddi gpio: %ld\n",
++				     PTR_ERR(ctx->vddi_gpio));
++	ctx->vdd_gpio = devm_gpiod_get(dev, "vdd", GPIOD_ASIS);
++	if (IS_ERR(ctx->vdd_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->vdd_gpio),
++				     "failed to get vdd gpio: %ld\n",
++				     PTR_ERR(ctx->vdd_gpio));
++	ctx->vibr30 = devm_regulator_get(dev, "vibr30");
++	if (IS_ERR(ctx->vibr30))
++		return dev_err_probe(dev, PTR_ERR(ctx->vibr30),
++				     "failed to get vibr30 regulator\n");
++
+ 	dsi->lanes = 4;
+ 	dsi->format = MIPI_DSI_FMT_RGB888;
+ 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO |
+ 			  MIPI_DSI_MODE_VIDEO_BURST |
+ 			  MIPI_DSI_MODE_LPM |
++			  MIPI_DSI_MODE_NO_EOT_PACKET |
+ 			  MIPI_DSI_CLOCK_NON_CONTINUOUS;
+ 
+ 	ret = devm_drm_panel_add(dev, &ctx->panel);
+@@ -127,7 +431,8 @@ static int m16_panel_probe(struct mipi_dsi_device *dsi)
+ 	if (ret)
+ 		return ret;
+ 
+-	dev_info(dev, "m16_36_02_0b panel probed (M4.1: modes only)\n");
++	dev_info(dev, "m16_36_02_0b panel probed (L4.1 cold start, pref %d Hz)\n",
++		 m16_pref_fps);
+ 	return 0;
+ }
+ 
+@@ -153,4 +458,4 @@ static struct mipi_dsi_driver m16_panel_driver = {
+ module_mipi_dsi_driver(m16_panel_driver);
+ 
+ MODULE_DESCRIPTION("Xiaomi ruby MT6877 m16_36_02_0b AMOLED panel");
+-MODULE_LICENSE("GPL");
++MODULE_LICENSE("GPL");
+\ No newline at end of file
+-- 
+2.53.0
+

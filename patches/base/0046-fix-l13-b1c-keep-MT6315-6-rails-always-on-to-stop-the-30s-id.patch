@@ -1,0 +1,55 @@
+From 8951524d9b648af7712eabcc73296a762616a2b7 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 07:12:48 +0800
+Subject: [PATCH] fix(l13-b1c): keep MT6315_6 rails always-on to stop the 30s
+ idle freeze
+
+The B1 images froze a few minutes into boot with no Oops. Root cause is
+the regulator core: regulator_init_complete() queues regulator_late_cleanup()
+30s after late_initcall_sync and disables every enabled regulator that has
+no consumer and is not always-on. The big-core rail vbuck1 had no consumer
+(big cluster still on the fixed stub) and no always-on flag, so it was
+powered off ~30s in, killing the running A78 cores.
+
+Mark vbuck1/vbuck3/vbuck4 always-on. Zero voltage change: all rails are
+within their declared window and the enable bits are already set by the
+bootloader, so this is an idempotent enable write per 02-safety section 9.2.
+
+Verified on boot-l13-b1c.img: rails stay enabled, no vbuck disabling in
+dmesg, little cluster 500-2000MHz sweep + 2.0GHz stress stable, uptime
+230s+ with tainted=0.
+---
+ arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+index 04b116caa..6f8ddc852 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
+@@ -425,6 +425,7 @@ vbuck1 {
+ 			regulator-max-microvolt = <1193750>;
+ 			regulator-enable-ramp-delay = <256>;
+ 			regulator-allowed-modes = <0 1 2>;
++			regulator-always-on;
+ 		};
+ 		mt6315_6_vbuck3: vbuck3 {
+ 			regulator-name = "6_vbuck3";
+@@ -432,6 +433,7 @@ mt6315_6_vbuck3: vbuck3 {
+ 			regulator-max-microvolt = <1193750>;
+ 			regulator-enable-ramp-delay = <256>;
+ 			regulator-allowed-modes = <0 1 2>;
++			regulator-always-on;
+ 		};
+ 		vbuck4 {
+ 			regulator-name = "6_vbuck4";
+@@ -439,6 +441,7 @@ vbuck4 {
+ 			regulator-max-microvolt = <1193750>;
+ 			regulator-enable-ramp-delay = <256>;
+ 			regulator-allowed-modes = <0 1 2>;
++			regulator-always-on;
+ 		};
+ 	};
+ 
+-- 
+2.53.0
+

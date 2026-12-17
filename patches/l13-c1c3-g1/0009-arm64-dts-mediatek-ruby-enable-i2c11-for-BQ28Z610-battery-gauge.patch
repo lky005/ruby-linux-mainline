@@ -15,12 +15,13 @@ pseudo clock (otherwise the bus runs 5x too fast and the gauge NAKs).
 
 Signed-off-by: lky005 <lky005@users.noreply.github.com>
 ---
- .../boot/dts/mediatek/mt6877-xiaomi-ruby.dts  | 31 +++++++++++++++++++
- arch/arm64/boot/dts/mediatek/mt6877.dtsi      |  6 ++++
+
+ .../arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts | 31 ++++++++++++++++++++++
+ arch/arm64/boot/dts/mediatek/mt6877.dtsi           |  6 +++++
  2 files changed, 37 insertions(+)
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
-index 8f1953f4c..7e1f5fd76 100644
+index 354887713..bcf9212bb 100644
 --- a/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
 +++ b/arch/arm64/boot/dts/mediatek/mt6877-xiaomi-ruby.dts
 @@ -147,6 +147,15 @@ pins {
@@ -39,9 +40,9 @@ index 8f1953f4c..7e1f5fd76 100644
  	spi3_pins: spi3-pins {
  		pins {
  			pinmux = <PINMUX_GPIO160__FUNC_SPI3_MO>,
-@@ -688,6 +697,28 @@ mcupm_share: reserve-memory-mcupm_share {
- 	clock-names = "btifc", "apdmac";
- };
+@@ -622,6 +631,28 @@ mcupm_share: reserve-memory-mcupm_share {
+  * the LK frequency.
+  */
  
 +
 +/*
@@ -69,7 +70,7 @@ index 8f1953f4c..7e1f5fd76 100644
  &{/pwrap@10026000/mt6359-pmic/gauge} {
  	io-channels = <&mt6359auxadc MT6359_AUXADC_BATADC>,
 diff --git a/arch/arm64/boot/dts/mediatek/mt6877.dtsi b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
-index 8c6ee9428..6198a9157 100644
+index 7d4f3bd43..3253b163b 100644
 --- a/arch/arm64/boot/dts/mediatek/mt6877.dtsi
 +++ b/arch/arm64/boot/dts/mediatek/mt6877.dtsi
 @@ -322,6 +322,12 @@ infracfg_ao: syscon@10001000 {
@@ -85,6 +86,3 @@ index 8c6ee9428..6198a9157 100644
  		imp_iic_wrap_s: syscon@11d04000 {
  			compatible = "mediatek,mt6877-imp_iic_wrap_s", "syscon";
  			reg = <0 0x11d04000 0 0x1000>;
--- 
-2.53.0
-

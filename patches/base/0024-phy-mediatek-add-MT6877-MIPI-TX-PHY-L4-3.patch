@@ -1,0 +1,266 @@
+From 729109298aa06dfc27b295df940dc8effef3bb08 Mon Sep 17 00:00:00 2001
+From: lky005 <lky005@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 17:56:34 +0800
+Subject: [PATCH] phy: mediatek: add MT6877 MIPI-TX PHY (L4.3)
+
+Port the vendor MT6877 MIPI-TX PLL/lane sequence into the mainline
+phy-mtk-mipi-dsi framework: 1.1Gbps mode (txdiv=2, POSDIV=1), the
+D-PHY lane and BG controls, and PLL power ACK polling.
+
+Switch the DSI "hs" clock from clk26m to the PHY PLL, so display
+off/on no longer depends on the PHY state left by the bootloader.
+
+Signed-off-by: lky005 <lky005@users.noreply.github.com>
+---
+ .../boot/dts/mediatek/mt6877-display.dtsi     |   4 +-
+ drivers/phy/mediatek/Makefile                 |   1 +
+ .../phy/mediatek/phy-mtk-mipi-dsi-mt6877.c    | 179 ++++++++++++++++++
+ drivers/phy/mediatek/phy-mtk-mipi-dsi.c       |   1 +
+ drivers/phy/mediatek/phy-mtk-mipi-dsi.h       |   1 +
+ 5 files changed, 184 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6877.c
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+index ab2307ad1..dd4584da5 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6877-display.dtsi
+@@ -98,7 +98,7 @@ dsc0: dsc@14012000 {
+ 	};
+ 
+ 	mipi_tx0: mipi-tx@11e50000 {
+-		compatible = "mediatek,mt8183-mipi-tx";
++		compatible = "mediatek,mt6877-mipi-tx";
+ 		reg = <0 0x11e50000 0 0x1000>;
+ 		clocks = <&clk26m>;
+ 		#clock-cells = <0>;
+@@ -110,7 +110,7 @@ dsi: dsi-controller@14013000 {
+ 		compatible = "mediatek,mt6877-dsi";
+ 		reg = <0 0x14013000 0 0x1000>;
+ 		interrupts = <GIC_SPI 313 IRQ_TYPE_LEVEL_HIGH>;
+-		clocks = <&mmsys CLK_MM_DSI0>, <&mmsys CLK_MM_DSI0_DSI_CK_DOMAIN>, <&clk26m>;
++		clocks = <&mmsys CLK_MM_DSI0>, <&mmsys CLK_MM_DSI0_DSI_CK_DOMAIN>, <&mipi_tx0>;
+ 		clock-names = "engine", "digital", "hs";
+ 		phys = <&mipi_tx0>;
+ 		phy-names = "dphy";
+diff --git a/drivers/phy/mediatek/Makefile b/drivers/phy/mediatek/Makefile
+index ed0da7087..ff50d66cc 100644
+--- a/drivers/phy/mediatek/Makefile
++++ b/drivers/phy/mediatek/Makefile
+@@ -21,5 +21,6 @@ obj-$(CONFIG_PHY_MTK_MIPI_CSI_0_5)	+= phy-mtk-mipi-csi-0-5.o
+ phy-mtk-mipi-dsi-drv-y			:= phy-mtk-mipi-dsi.o
+ phy-mtk-mipi-dsi-drv-y			+= phy-mtk-mipi-dsi-mt8173.o
+ phy-mtk-mipi-dsi-drv-y			+= phy-mtk-mipi-dsi-mt8183.o
++phy-mtk-mipi-dsi-drv-y			+= phy-mtk-mipi-dsi-mt6877.o
+ phy-mtk-mipi-dsi-drv-y			+= phy-mtk-mipi-dsi-mt8196.o
+ obj-$(CONFIG_PHY_MTK_MIPI_DSI)		+= phy-mtk-mipi-dsi-drv.o
+diff --git a/drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6877.c b/drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6877.c
+new file mode 100644
+index 000000000..c3887ac54
+--- /dev/null
++++ b/drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6877.c
+@@ -0,0 +1,179 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Copyright (c) 2019 MediaTek Inc.
++ */
++
++#include "phy-mtk-io.h"
++#include "phy-mtk-mipi-dsi.h"
++
++#define MIPITX_LANE_CON		0x000c
++#define MIPITX_PRESERVED	0x0014
++
++#define MIPITX_PLL_PWR		0x0028
++#define AD_DSI_PLL_SDM_PWR_ON	BIT(0)
++#define AD_DSI_PLL_SDM_ISO_EN	BIT(1)
++#define DA_DSI_PLL_SDM_PWR_ACK	BIT(8)
++
++#define MIPITX_PLL_CON0		0x002c
++#define MIPITX_PLL_CON1		0x0030
++#define RG_DSI_PLL_EN		BIT(4)
++#define RG_DSI_PLL_EN_MASK	GENMASK(5, 4)
++#define RG_DSI_PLL_POSDIV	GENMASK(10, 8)
++
++#define MIPITX_PLL_CON4		0x003c
++
++#define MIPITX_D2_SW_CTL_EN	0x0144
++#define MIPITX_D0_SW_CTL_EN	0x0244
++#define MIPITX_CK_SW_CTL_EN	0x0344
++#define MIPITX_D1_SW_CTL_EN	0x0444
++#define MIPITX_D3_SW_CTL_EN	0x0544
++#define FLD_DSI_SW_CTL_EN	BIT(0)
++
++#define MIPITX_SW_CTRL_CON4	0x0060
++
++/* PCW layout: floor in bits 24..30, fraction in bits 0..23 (26MHz ref). */
++static u32 mtk_mipi_tx_get_pcw(unsigned int data_rate_mhz, unsigned int txdiv)
++{
++	u32 pcw, pcw_floor, rem;
++
++	pcw = data_rate_mhz * txdiv / 26;
++	pcw_floor = data_rate_mhz * txdiv % 26;
++	rem = pcw_floor;
++	pcw = (pcw & 0xff) << 24;
++	pcw |= ((256 * rem / 26) & 0xff) << 16;
++	rem = 256 * rem % 26;
++	pcw |= ((256 * rem / 26) & 0xff) << 8;
++	rem = 256 * rem % 26;
++	pcw |= (256 * rem / 26) & 0xff;
++
++	return pcw;
++}
++
++static void mtk_mipi_tx_switch_lanes(struct mtk_mipi_tx *mipi_tx, u32 value)
++{
++	void __iomem *base = mipi_tx->regs;
++
++	mtk_phy_update_bits(base + MIPITX_D0_SW_CTL_EN, FLD_DSI_SW_CTL_EN, value);
++	mtk_phy_update_bits(base + MIPITX_D1_SW_CTL_EN, FLD_DSI_SW_CTL_EN, value);
++	mtk_phy_update_bits(base + MIPITX_D2_SW_CTL_EN, FLD_DSI_SW_CTL_EN, value);
++	mtk_phy_update_bits(base + MIPITX_D3_SW_CTL_EN, FLD_DSI_SW_CTL_EN, value);
++	mtk_phy_update_bits(base + MIPITX_CK_SW_CTL_EN, FLD_DSI_SW_CTL_EN, value);
++}
++
++static int mtk_mipi_tx_pll_enable(struct clk_hw *hw)
++{
++	struct mtk_mipi_tx *mipi_tx = mtk_mipi_tx_from_clk_hw(hw);
++	void __iomem *base = mipi_tx->regs;
++	unsigned int rate, txdiv, txdiv0, i;
++	u32 pcw;
++
++	rate = mipi_tx->data_rate / 1000000;
++	dev_dbg(mipi_tx->dev, "enable: %u MHz\n", rate);
++
++	if (rate >= 2000) {
++		txdiv = 1;
++		txdiv0 = 0;
++	} else if (rate >= 1000) {
++		txdiv = 2;
++		txdiv0 = 1;
++	} else if (rate >= 500) {
++		txdiv = 4;
++		txdiv0 = 2;
++	} else if (rate > 250) {
++		txdiv = 8;
++		txdiv0 = 3;
++	} else if (rate >= 125) {
++		txdiv = 16;
++		txdiv0 = 4;
++	} else {
++		return -EINVAL;
++	}
++
++	writel(0x0, base + MIPITX_PRESERVED);
++	writel(0x00ff12e0, base + MIPITX_PLL_CON4);
++
++	/* BG_LPF_EN / BG_CORE_EN */
++	writel(0x3fff0180, base + MIPITX_LANE_CON);
++	usleep_range(500, 600);
++	writel(0x3fff0080, base + MIPITX_LANE_CON);
++
++	/* Switch off each lane before programming the PLL */
++	mtk_mipi_tx_switch_lanes(mipi_tx, 1);
++
++	/* SDM power on, then release isolation */
++	mtk_phy_set_bits(base + MIPITX_PLL_PWR, AD_DSI_PLL_SDM_PWR_ON);
++	usleep_range(30, 100);
++	mtk_phy_clear_bits(base + MIPITX_PLL_PWR, AD_DSI_PLL_SDM_ISO_EN);
++
++	pcw = mtk_mipi_tx_get_pcw(rate, txdiv);
++	writel(pcw, base + MIPITX_PLL_CON0);
++
++	mtk_phy_update_field(base + MIPITX_PLL_CON1, RG_DSI_PLL_POSDIV,
++			     txdiv0);
++	mtk_phy_set_bits(base + MIPITX_PLL_CON1, RG_DSI_PLL_EN);
++
++	for (i = 0; i < 100; i++) {
++		if (readl(base + MIPITX_PLL_PWR) & DA_DSI_PLL_SDM_PWR_ACK)
++			break;
++		usleep_range(10, 20);
++	}
++	if (i == 100)
++		dev_warn(mipi_tx->dev, "PLL not locked after %u MHz\n", rate);
++
++	usleep_range(50, 100);
++	mtk_phy_set_bits(base + MIPITX_SW_CTRL_CON4, BIT(0));
++
++	/* Let the HS lanes settle before the first DSI packet. */
++	usleep_range(200, 300);
++
++	return 0;
++}
++
++static void mtk_mipi_tx_pll_disable(struct clk_hw *hw)
++{
++	struct mtk_mipi_tx *mipi_tx = mtk_mipi_tx_from_clk_hw(hw);
++	void __iomem *base = mipi_tx->regs;
++
++	mtk_phy_clear_bits(base + MIPITX_PLL_CON1, RG_DSI_PLL_EN);
++	mtk_phy_clear_bits(base + MIPITX_SW_CTRL_CON4, BIT(0));
++
++	mtk_phy_set_bits(base + MIPITX_PLL_PWR, AD_DSI_PLL_SDM_ISO_EN);
++	mtk_phy_clear_bits(base + MIPITX_PLL_PWR, AD_DSI_PLL_SDM_PWR_ON);
++
++	writel(0x3fff0180, base + MIPITX_LANE_CON);
++	writel(0x3fff0100, base + MIPITX_LANE_CON);
++}
++
++static int mtk_mipi_tx_pll_determine_rate(struct clk_hw *hw,
++					  struct clk_rate_request *req)
++{
++	req->rate = clamp_val(req->rate, 125000000, 2000000000);
++
++	return 0;
++}
++
++static const struct clk_ops mtk_mipi_tx_pll_ops = {
++	.enable = mtk_mipi_tx_pll_enable,
++	.disable = mtk_mipi_tx_pll_disable,
++	.determine_rate = mtk_mipi_tx_pll_determine_rate,
++	.set_rate = mtk_mipi_tx_pll_set_rate,
++	.recalc_rate = mtk_mipi_tx_pll_recalc_rate,
++};
++
++/*
++ * MT6877 performs the whole lane/BG/PLL sequence in the PLL enable path
++ * (like the vendor driver); the PHY signal hooks are no-ops.
++ */
++static void mtk_mipi_tx_power_on_signal(struct phy *phy)
++{
++}
++
++static void mtk_mipi_tx_power_off_signal(struct phy *phy)
++{
++}
++
++const struct mtk_mipitx_data mt6877_mipitx_data = {
++	.mipi_tx_clk_ops = &mtk_mipi_tx_pll_ops,
++	.mipi_tx_enable_signal = mtk_mipi_tx_power_on_signal,
++	.mipi_tx_disable_signal = mtk_mipi_tx_power_off_signal,
++};
+diff --git a/drivers/phy/mediatek/phy-mtk-mipi-dsi.c b/drivers/phy/mediatek/phy-mtk-mipi-dsi.c
+index 46f0cb3ac..570879ed4 100644
+--- a/drivers/phy/mediatek/phy-mtk-mipi-dsi.c
++++ b/drivers/phy/mediatek/phy-mtk-mipi-dsi.c
+@@ -183,6 +183,7 @@ static const struct of_device_id mtk_mipi_tx_match[] = {
+ 	{ .compatible = "mediatek,mt2701-mipi-tx", .data = &mt2701_mipitx_data },
+ 	{ .compatible = "mediatek,mt8173-mipi-tx", .data = &mt8173_mipitx_data },
+ 	{ .compatible = "mediatek,mt8183-mipi-tx", .data = &mt8183_mipitx_data },
++	{ .compatible = "mediatek,mt6877-mipi-tx", .data = &mt6877_mipitx_data },
+ 	{ .compatible = "mediatek,mt8196-mipi-tx", .data = &mt8196_mipitx_data },
+ 	{ /* sentinel */ }
+ };
+diff --git a/drivers/phy/mediatek/phy-mtk-mipi-dsi.h b/drivers/phy/mediatek/phy-mtk-mipi-dsi.h
+index e6f967078..9bf694b03 100644
+--- a/drivers/phy/mediatek/phy-mtk-mipi-dsi.h
++++ b/drivers/phy/mediatek/phy-mtk-mipi-dsi.h
+@@ -42,5 +42,6 @@ unsigned long mtk_mipi_tx_pll_recalc_rate(struct clk_hw *hw,
+ extern const struct mtk_mipitx_data mt2701_mipitx_data;
+ extern const struct mtk_mipitx_data mt8173_mipitx_data;
+ extern const struct mtk_mipitx_data mt8183_mipitx_data;
++extern const struct mtk_mipitx_data mt6877_mipitx_data;
+ extern const struct mtk_mipitx_data mt8196_mipitx_data;
+ #endif
+-- 
+2.53.0
+

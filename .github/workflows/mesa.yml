@@ -1,0 +1,97 @@
+name: mesa
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'patches/s8-mesa/**'
+      - 'tools/wsl/s8-mesa-lock.env'
+      - '.github/workflows/mesa.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config bison flex \
+            python3 python3-pip python3-mako python3-pyelftools \
+            libwayland-dev wayland-protocols libdrm-dev libglvnd-dev \
+            libegl-dev libgles-dev libgbm-dev libexpat1-dev zlib1g-dev libffi-dev
+          python3 -m pip install --user --break-system-packages 'meson>=1.5' ninja
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch Mesa 26.3.2
+        run: |
+          . tools/wsl/s8-mesa-lock.env
+          curl -fsSL --retry 3 -o mesa-26.3.2.tar.gz "$S8_MESA_TARBALL_URL"
+          echo "$S8_MESA_TARBALL_SHA256  mesa-26.3.2.tar.gz" | sha256sum -c -
+          tar -xf mesa-26.3.2.tar.gz
+          mv mesa-mesa-26.3.2 mesa-26.3.2
+          rm -f mesa-26.3.2.tar.gz
+
+      - name: Apply local Mesa patch
+        run: |
+          cd mesa-26.3.2
+          patch -p1 --forward < ../patches/s8-mesa/0001-src-meson-build-dril-when-egl-only.patch
+
+      - name: Configure Mesa (native ARM64)
+        run: |
+          cd mesa-26.3.2
+          meson setup build \
+            --prefix=/usr \
+            --libdir=/usr/lib/aarch64-linux-gnu \
+            --buildtype=release \
+            -Dplatforms=wayland \
+            -Dglx=disabled \
+            -Dopengl=false \
+            -Dgles1=disabled -Dgles2=enabled \
+            -Degl=enabled -Dgbm=enabled \
+            -Dglvnd=enabled \
+            -Dgallium-drivers=panfrost \
+            -Dvulkan-drivers= \
+            -Dllvm=disabled \
+            -Dzstd=disabled \
+            -Dgallium-va=disabled \
+            -Dgallium-rusticl=false \
+            -Dvideo-codecs= \
+            -Dbuild-tests=false
+
+      - name: Build Mesa
+        run: |
+          cd mesa-26.3.2
+          ninja -C build -j"$(nproc)"
+
+      - name: Verify artifacts
+        run: |
+          cd mesa-26.3.2
+          ls -l \
+            build/src/gallium/targets/dri/libgallium-26.3.2.so \
+            build/src/gallium/targets/dril/libdril_dri.so \
+            build/src/gbm/backends/dri/dri_gbm.so \
+            build/src/gbm/libgbm.so.1.0.0 \
+            build/src/egl/libEGL_mesa.so.0.0.0
+          grep -aoc G68 build/src/gallium/targets/dri/libgallium-26.3.2.so | grep -qv '^0$'
+          strings build/src/egl/libEGL_mesa.so.0.0.0 | grep -m1 -E 'EGL_EXT_platform_wayland|wayland' >/dev/null
+          df -h /
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesa-26.3.2-panfrost-arm64
+          path: |
+            mesa-26.3.2/build/src/gallium/targets/dri/libgallium-26.3.2.so
+            mesa-26.3.2/build/src/gallium/targets/dril/libdril_dri.so
+            mesa-26.3.2/build/src/egl/libEGL_mesa.so.0.0.0
