@@ -24,8 +24,15 @@ cd "$SRC"
 REL=$(make -s O="$B" ARCH="$ARCH" CROSS_COMPILE="$CROSS_COMPILE" kernelrelease)
 echo "kernelrelease=$REL"
 
+# Prepare external-module build files (notably $B/scripts/module.lds, which
+# the single-module final link requires).
+echo "== modules_prepare =="
+timeout 600 make O="$B" ARCH="$ARCH" CROSS_COMPILE="$CROSS_COMPILE" modules_prepare
+
 # Refresh the module symbol table from the current vmlinux exports.
-[ -f "$B/vmlinux.symvers" ] && cp "$B/vmlinux.symvers" "$B/Module.symvers"
+if [ -f "$B/vmlinux.symvers" ]; then
+    cp "$B/vmlinux.symvers" "$B/Module.symvers"
+fi
 
 build() {
     local tag=$1 dir=$2 extra=$3
