@@ -30,8 +30,8 @@ jobs:
             python3 python3-pip python3-mako python3-pyelftools python3-yaml \
             libwayland-dev wayland-protocols libdrm-dev libglvnd-dev \
             libegl-dev libgles-dev libgbm-dev libexpat1-dev zlib1g-dev libffi-dev \
-            llvm-dev libclang-21-dev libclang-cpp21-dev \
-            libllvmspirvlib-21-dev spirv-tools-dev
+            llvm-dev libclang-22-dev libclang-cpp22-dev \
+            libllvmspirvlib-22-dev spirv-tools-dev
           python3 -m pip install --user --break-system-packages 'meson>=1.5' ninja
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
